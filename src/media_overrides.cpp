@@ -78,12 +78,15 @@
 #include "text.hpp"
 #include "updates.hpp"
 #include "volume_walk.hpp"
+#include "pack_index.hpp"
 #include "wine.hpp"
 
 #include <windows.h>
 
 #include <algorithm>
 #include <atomic>
+#include <filesystem>
+#include <memory>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -482,6 +485,46 @@ uint8_t overlay_exists(void* volume, const GameString* path) {
     return folder_exists(volume, path);
 }
 
+// Each car pack's volume answers "does a file exist" from a list of the pack's files (pack_index.hpp): a car the
+// pack hasn't is a no without the disk. Slots are made with the packs' folders, before either lookup is swapped,
+// and never change after; a slot's volume is set as it's mounted.
+struct PackSlot {
+    std::string label;
+    pack_index::Index index;
+    pack_index::State state;
+    std::atomic<void*> volume{nullptr};
+};
+std::vector<std::unique_ptr<PackSlot>> g_pack_slots;
+void* g_pack_vtable[1 + 0x1F0 / sizeof(void*)];   // a pack volume's methods: the folder volume's, with pack_exists
+constexpr int kPackVerify = 500;                  // answers of each pack also asked of the disk, to check its list
+
+uint8_t pack_exists(void* volume, const GameString* path) {
+    PackSlot* slot = nullptr;
+    for (const auto& s : g_pack_slots)
+        if (s->volume.load(std::memory_order_acquire) == volume) {
+            slot = s.get();
+            break;
+        }
+    if (!slot) return folder_exists(volume, path);
+    const char* text = path->capacity < 16 ? reinterpret_cast<const char*>(path) : path->data;
+    return pack_index::answer(slot->index, slot->state, text, path->length, kPackVerify, [&] { return folder_exists(volume, path); });
+}
+
+// The packs' lists, for the log (from watch_eo): a disagreement at once, the counts when they've changed.
+void log_pack_lists(bool counts) {
+    for (const auto& s : g_pack_slots) {
+        if (std::string* why = s->state.mismatch.exchange(nullptr)) {
+            plog("car packs with Extra Options: " + s->label + "'s list of files disagreed with the disk (" + *why +
+                 "); the disk answers for it from now on, as before 2.9.2 fh2mp packs 2");
+            delete why;
+        }
+        if (counts)
+            plog("car packs with Extra Options: " + s->label + ": " + std::to_string(s->state.asked.load()) + " questions, " +
+                 std::to_string(s->state.saved.load()) + " answered from its list of " + std::to_string(s->index.names.size()) +
+                 " names without the disk" + (s->state.off.load() ? " (the list is off)" : ""));
+    }
+}
+
 // The text of one of the game's strings (an MSVC std::string) into `out`, through guarded reads: its length, 0 when
 // it can't be read or is longer than a path. No memory is asked for: this runs on a game thread, for every lookup at
 // first.
@@ -505,7 +548,8 @@ bool ends_with(const char* text, std::size_t n, const char* end) {
 
 bool is_folder_volume(uint64_t vtable) {
     return vtable == reinterpret_cast<uint64_t>(g_base + RVA_FOLDER_VT + 8) || vtable == reinterpret_cast<uint64_t>(g_folder_vtable + 1) ||
-           vtable == reinterpret_cast<uint64_t>(g_overlay_vtable + 1) || in_eo(vtable);
+           vtable == reinterpret_cast<uint64_t>(g_overlay_vtable + 1) || vtable == reinterpret_cast<uint64_t>(g_pack_vtable + 1) ||
+           in_eo(vtable);
 }
 
 // The game's list of volumes as it is now (volume_walk.hpp), through guarded reads only. Another thread may be
@@ -546,7 +590,8 @@ VolumeOwners owners() { return {g_eo_lo, g_eo_hi, reinterpret_cast<uint64_t>(g_o
 // Whose a volume is, for the log.
 std::string whose(uint64_t volume, uint64_t vtable, const std::string& folder) {
     if (volume && volume == reinterpret_cast<uint64_t>(g_overlay.load(std::memory_order_acquire))) return "eo-media (" + folder + ")";
-    if (vtable == reinterpret_cast<uint64_t>(g_folder_vtable + 1) || vtable == reinterpret_cast<uint64_t>(g_overlay_vtable + 1))
+    if (vtable == reinterpret_cast<uint64_t>(g_folder_vtable + 1) || vtable == reinterpret_cast<uint64_t>(g_overlay_vtable + 1) ||
+        vtable == reinterpret_cast<uint64_t>(g_pack_vtable + 1))
         return "the platform's " + folder;
     if (in_eo(vtable)) return "Extra Options' " + folder;
     if (!folder.empty()) return "the game's folder " + folder;
@@ -579,7 +624,10 @@ std::string volumes_line(const VolumeList& list) {
 // Everything mount_guarded_eo's __try covers is in this call: the packs' folders, then eo-media only if every one of
 // them mounted (its zip list names files in them), then the game's own sort.
 void mount_eo(void* filesystem, std::vector<Mounted>& mounted, int& overlay) {
-    mount_outside(filesystem, g_eo_packs, mounted);
+    for (std::size_t i = 0; i < g_eo_packs.size(); ++i) {   // each pack with its list (g_pack_slots[i] is g_eo_packs[i]'s)
+        const Outside& f = g_eo_packs[i];
+        mounted.push_back({f.label, f.folder, mount_folder(filesystem, f.folder.c_str(), f.priority, g_pack_vtable + 1, &g_pack_slots[i]->volume)});
+    }
     bool all = true;
     for (const Mounted& m : mounted) all = all && m.ok;
     if (all) overlay = mount_folder(filesystem, g_eo_overlay.c_str(), kOverlayPriority, g_overlay_vtable + 1, &g_overlay);
@@ -856,7 +904,24 @@ void watch_eo() {
             plog("car packs with Extra Options: more car packs than there's room for; " + p.name + " and the ones after it aren't read");
             break;
         }
-        if (const auto folder = temp_drive_spelling(p.mirror); !folder.empty()) g_eo_packs.push_back({"car pack " + p.name, folder, priority--});
+        if (const auto folder = temp_drive_spelling(p.mirror); !folder.empty()) {
+            g_eo_packs.push_back({"car pack " + p.name, folder, priority--});
+            // its list of files, as they are on the temp drive (mirrored at start, unchanged during the session)
+            auto slot   = std::make_unique<PackSlot>();
+            slot->label = "car pack " + p.name;
+            std::error_code ec;
+            for (fs::recursive_directory_iterator it(p.mirror, ec), end; !ec && it != end; it.increment(ec))
+                if (it->is_regular_file(ec)) {
+                    const fs::path rel = fs::relative(it->path(), p.mirror, ec);
+                    if (!ec) slot->index.add(narrow(rel.wstring()));
+                }
+            if (ec) {   // a list that may be short would say no to a file the pack has: none, the disk answers
+                plog("car packs with Extra Options: " + slot->label + "'s files couldn't all be listed (" + ec.message() +
+                     "); the disk answers for it");
+                slot->state.off.store(true);
+            }
+            g_pack_slots.push_back(std::move(slot));
+        }
     }
     // And the swap's own steps once on a pointer of the platform's, with this DLL's image paged in, so the real one
     // has nothing to wait for.
@@ -947,6 +1012,8 @@ void watch_eo() {
         g_folder_vtable[1 + 0xE8 / 8] = reinterpret_cast<void*>(&folder_exists);
         std::memcpy(g_overlay_vtable, g_folder_vtable, sizeof g_overlay_vtable);
         g_overlay_vtable[1 + 0xE8 / 8] = reinterpret_cast<void*>(&overlay_exists);
+        std::memcpy(g_pack_vtable, g_folder_vtable, sizeof g_pack_vtable);
+        g_pack_vtable[1 + 0xE8 / 8] = reinterpret_cast<void*>(&pack_exists);
         return true;
     };
     bool code_checked = false;
@@ -1042,6 +1109,7 @@ void watch_eo() {
             car_packs_lost(*why);
             delete why;
         }
+        log_pack_lists(i % 1200 == 1199);   // a disagreement at once; the counts every minute at first
         if (g_in_front.load(std::memory_order_acquire) && !reported_in && !g_eo_lost.load()) {
             reported_in = true;
             note_eo_packs_outcome("in", "their folders are ahead of Extra Options' (the precedence check passed)");

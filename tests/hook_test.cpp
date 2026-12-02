@@ -604,6 +604,18 @@ static void check_eo_packs(const std::wstring& phase, char* game) {
                        "or other volume of the game's kind, NOT eo-media; eo-media has no database this session"));
         CHECK(!has(log, "NOT in the game this session") && !has(log, "LATE") && !has(log, "FAIL"));
         CHECK(outcome("in\t"));
+        // The pack's volume answers from its list of files (pack_index.hpp, 2.9.2 fh2mp packs 2): its first 500 answers
+        // are held against the disk, then a car the pack hasn't is a no from the list. Either way the answers are the
+        // disk's: the pack's car from the pack, any other car from the game's own volumes, and no disagreement logged.
+        bool right = true;
+        for (int i = 0; i < 600 && right; ++i) {
+            right = look_up("game:\\media\\cars\\TEST_Car.zip", &v) && v == g_fs.begin[2].volume;
+            right = right && look_up(i % 2 ? "game:\\media\\cars\\bmw_m5e28_88.zip" : "game:\\media\\Cars\\NIS_370Z_10\\a.xml", &v) &&
+                    v == &g_own[0];
+        }
+        CHECK(right);
+        CHECK(static_cast<PVolume*>(g_fs.begin[2].volume)->vtable != g_own_vtable + 1);   // the platform's pack methods
+        CHECK(!has(slurp(L"fh2-mods\\platform.log"), "disagreed with the disk"));
         // The game mapped again, or Extra Options undoing its changes: the slot is the game's own again. The packs
         // are lost, and eo-media stops answering.
         *slot = game + 0x11F49B0;
