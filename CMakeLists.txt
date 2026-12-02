@@ -183,6 +183,11 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_include_directories(volume_walk_test PRIVATE src)
         target_compile_options(volume_walk_test PRIVATE ${_warn})
         target_link_options(volume_walk_test PRIVATE -static)
+        # A car pack volume's answers from its list of files (src/pack_index.hpp): run pack_index_test.exe.
+        add_executable(pack_index_test tests/pack_index_test.cpp)
+        target_include_directories(pack_index_test PRIVATE src)
+        target_compile_options(pack_index_test PRIVATE ${_warn})
+        target_link_options(pack_index_test PRIVATE -static)
         # The HUD layer preview: its template and state on their own (tests/run_hud_layer_test.sh), and the
         # mod the platform test's "hud" phase loads.
         add_executable(hud_layer_test tests/hud_layer_test.cpp src/hud_state.cpp src/hud_template.cpp src/strings.cpp)
