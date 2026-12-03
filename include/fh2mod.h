@@ -33,7 +33,7 @@
 extern "C" {
 #endif
 
-#define FH2MOD_API_VERSION 11
+#define FH2MOD_API_VERSION 12
 
 #ifdef __cplusplus
 #define FH2MOD_EXPORT extern "C" __declspec(dllexport)
@@ -402,7 +402,7 @@ typedef struct FH2ModApi {
        has to come after that key (templates aside); scope and element
        types aren't checked. api.md has the rules.
 
-       Bindings: slot n (0..15) is an int of the page's, "FH2Mod_Slot_<n>",
+       Bindings: slot n (0..FH2_PAGE_SLOTS - 1) is an int of the page's, "FH2Mod_Slot_<n>",
        which XAML can bind two-way (a list's SelectedIndex, say), and
        "FH2Mod_Slot_<n>_Is_<v>" is true while it's v, 0..9999 (for
        Visibility, with the converters FH2Mod_ShowIf, FH2Mod_ShowIfHidden
@@ -413,13 +413,17 @@ typedef struct FH2ModApi {
     /* A slot's value (0 if there's no such page or slot). */
     int (*get_page_slot)(FH2Mod* mod, const char* page_key, int slot);
     /* Sets a slot. From on_button or on_slot, the page's bindings see it
-       straight away (from on_slot, except the slot being set). From
+       straight away (from on_slot, except the slot being set), and from
+       platform 2.9.3 from the on_choose of a message box over the page. From
        on_open, it's what the page opens with. Anywhere else, it's only
        stored: the page doesn't show it, and opening resets it. Returns 1,
        or 0 for no such page or slot. */
     int (*set_page_slot)(FH2Mod* mod, const char* page_key, int slot, int value);
     /* Moves the focus to the Button, Slider or SpinnerControl named `name`
-       in the page's XAML, from on_button. Returns 1 if it did. */
+       in the page's XAML, from on_button. Returns 1 if it did. From platform
+       2.9.3, from on_open or a box's on_choose over the page, it's kept and
+       the page's next button press moves it (that press goes no further);
+       it returns 1 then too. */
     int (*focus_page_element)(FH2Mod* mod, const char* page_key, const char* name);
     /* A line of text on the tile your page has taken over, at its bottom
        left in the game's own style for a tile's count (a club tile's
@@ -816,6 +820,16 @@ typedef struct FH2ModApi {
        is one page that has read it (as `get` was given it), or NULL for every page that has.
        From any thread. A page that has gone is skipped. */
     void (*page_text_changed)(FH2Mod* mod, const char* name, void* page);
+
+    /* ---- API 12 (platform 2.9.3) ---- */
+
+    /* From a tile page's on_button (or the on_choose of a message box shown over it): once
+       it returns, the page leaves the pause menu altogether and the player is back driving,
+       as the pause menu's own B does it (the stateflow's unpause_and_exit_to_hud), not by
+       going back page by page. Returns 1, or 0 when it isn't from on_button or the pause
+       flow couldn't be changed this session (the page stays). Check api_version >= 12 (or
+       api->size) before calling: an older platform's FH2ModApi ends before it. */
+    int (*close_menus)(FH2Mod* mod);
 } FH2ModApi;
 
 /* Called on the game's UI thread when the player changes a row: keep it
@@ -898,11 +912,12 @@ typedef void (*FH2PageSlotFn)(void* user, const char* page_key, int slot, int va
 #define FH2_BUTTON_Y  4
 #define FH2_BUTTON_LB 5
 #define FH2_BUTTON_RB 6
+#define FH2_BUTTON_VIEW 7   /* the View button, on a page of your own design (API 12) */
 #define FH2_PAGE_IGNORED        0
 #define FH2_PAGE_HANDLED        1   /* nothing else happens */
 #define FH2_PAGE_HANDLED_SELECT 2   /* and the menus' select sound plays */
 #define FH2_PAGE_HANDLED_BACK   3   /* and the menus' back sound plays */
-#define FH2_PAGE_SLOTS 16
+#define FH2_PAGE_SLOTS 128   /* 16 before API 12 */
 
 struct FH2Page {
     uint32_t size;                 /* sizeof(FH2Page) */
@@ -912,7 +927,8 @@ struct FH2Page {
     const char* description;       /* that row's description; may be NULL */
     /* A pause-menu tile that opens this page instead of what it did on Xbox:
        "Achievements" (the tile on the pause menu's PROGRESS tab and on its
-       PORSCHE tab). One mod per tile. NULL for none. */
+       PORSCHE tab) or "ForzaHub" (the FORZA HUB tile on the COMMUNITY tab;
+       the PORSCHE tab's stays the game's). One mod per tile. NULL for none. */
     const char* tile;
     FH2PageOpenFn on_open;         /* may be NULL */
     FH2PageSelectFn on_select;     /* may be NULL: A then does nothing on the page */
@@ -1166,6 +1182,10 @@ struct FH2MessageBox {
     uint32_t focus;                /* the choice the focus starts on */
     FH2BoxChooseFn on_choose;      /* may be NULL */
     void* user;
+    /* API 12: nonzero for no Back item under the choices, for a box that only says
+       something (its one choice "OK"); B still closes it (on_choose gets FH2_BOX_BACK).
+       Only for a box that fits one page. An older platform ignores it. */
+    uint32_t no_back;
 };
 
 /* Hint kinds (show_page_hint). */

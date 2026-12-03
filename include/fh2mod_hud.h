@@ -315,20 +315,20 @@ typedef struct FH2HudState {
 } FH2HudState;
 
 /* The canvas's limits. */
-#define FH2_HUD_CANVAS_NUMBERS  32
-#define FH2_HUD_CANVAS_TEXTS    16
-#define FH2_HUD_CANVAS_SWITCHES 16
-#define FH2_HUD_CANVAS_BINDINGS 64   /* bindings in its XAML: each one costs a little on every change to the page */
+#define FH2_HUD_CANVAS_NUMBERS  512
+#define FH2_HUD_CANVAS_TEXTS    96
+#define FH2_HUD_CANVAS_SWITCHES 32   /* bit k of set_hud_canvas_switches is B<k> */
+#define FH2_HUD_CANVAS_BINDINGS 1024 /* bindings in its XAML: each one costs a little on every change to the page */
 
 /* Your canvas (add_hud_canvas, version 3). The XAML is the content of a Grid
    that covers the HUD page, 1920 x 1080 (the game scales it to the screen):
    one or more elements, in the game's own XAML dialect. docs/hud-layer-
    preview.md has what is known to work and a worked example. In it:
-     {Binding N0} ... {Binding N31}   your numbers, where a number goes: a
+     {Binding N0} ... {Binding N511}   your numbers, where a number goes: a
          TranslateTransform's X or Y, a RotateTransform's Angle, a
          ScaleTransform's ScaleX or ScaleY, an ed:Arc's EndAngle, an Opacity;
-     {Binding T0} ... {Binding T15}   your texts, as a Text;
-     {Binding B0} ... {Binding B15}   your switches: as a DataTrigger's Binding
+     {Binding T0} ... {Binding T95}   your texts, as a Text;
+     {Binding B0} ... {Binding B31}   your switches: as a DataTrigger's Binding
          with Value="True" or "False", or as a Visibility with
          ", Converter={StaticResource A_FZBooleanToVisibilityConverter}"
          (or ..._Inverse) after the name.
@@ -487,7 +487,7 @@ typedef struct FH2HudInterface {
        a count over the canvas's own. */
     int (*set_hud_canvas_numbers)(FH2Mod* mod, const float* numbers, uint32_t count);
 
-    /* One text of the canvas, T<which> (UTF-8, 64 characters). As every text
+    /* One text of the canvas, T<which> (UTF-8, 256 characters). As every text
        of the layer, it changes on screen at most 10 times a second. Any
        thread. Returns 1, or 0 for no canvas or no such text. */
     int (*set_hud_canvas_text)(FH2Mod* mod, uint32_t which, const char* text);

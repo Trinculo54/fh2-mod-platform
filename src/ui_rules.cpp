@@ -60,6 +60,7 @@ bool read_box(const FH2MessageBox* box, BoxSpec& out, std::string& why) {
     if (HAS_MEMBER(box, FH2MessageBox, focus)) out.focus = box->focus < box->choice_count ? box->focus : 0;
     if (HAS_MEMBER(box, FH2MessageBox, on_choose)) out.on_choose = box->on_choose;
     if (HAS_MEMBER(box, FH2MessageBox, user)) out.user = box->user;
+    if (HAS_MEMBER(box, FH2MessageBox, no_back)) out.no_back = box->no_back != 0 && box->choice_count <= kBoxFits;
     return true;
 }
 
@@ -72,7 +73,7 @@ int box_page_of(std::size_t n, uint32_t choice) {
     return static_cast<int>(choice / kBoxPageSize);
 }
 
-std::vector<int> box_page_items(std::size_t n, int p) {
+std::vector<int> box_page_items(std::size_t n, int p, bool back) {
     std::vector<int> items;
     const int pages = box_pages(n);
     p               = std::clamp(p, 0, pages - 1);
@@ -84,7 +85,7 @@ std::vector<int> box_page_items(std::size_t n, int p) {
     }
     for (std::size_t i = from; i < to; ++i) items.push_back(static_cast<int>(i));
     if (to < n) items.push_back(kBoxItemNext);
-    items.push_back(kBoxItemBack);
+    if (back) items.push_back(kBoxItemBack);
     return items;
 }
 

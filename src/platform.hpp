@@ -324,6 +324,7 @@ int pages_show_hint(FH2Mod* mod, const char* page_key, int index, uint32_t kind)
 // Page texts (API 11): a mod's text for a game page it set with set_file, {Binding FH2Mod_Text_<name>}; and its refresh.
 int pages_add_text(FH2Mod* mod, const char* name, FH2PageTextFn get, void* user);
 void pages_text_changed(FH2Mod* mod, const char* name, void* page);
+int pages_close_menus(FH2Mod* mod);
 int settings_show_box(FH2Mod* mod, const FH2MessageBox* box);
 // Title-screen entries (API 9).
 int title_add(FH2Mod* mod, const FH2TitleEntry* entry);

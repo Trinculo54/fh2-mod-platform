@@ -165,23 +165,35 @@ std::deque<ModPage> g_pages;         // guarded by g_mu (pages are never removed
 constexpr std::size_t kMaxPages    = 64;
 constexpr std::size_t kMaxPageRows = 1000;
 
-// The game's tiles a page can take over: each one's handler calls 0x140CB47B0(page, &out,
-// 0xFE), a UI command that brought up the Xbox's own achievements app. Those calls (hook_call)
-// open the page instead; the handler's own checks still run first.
+// The game's tiles a page can take over, of two kinds:
+// - calls: the tile's handler calls 0x140CB47B0(page, &out, 0xFE), a UI command that brought up
+//   the Xbox's own achievements app. Those calls (hook_call) open the page instead; the handler's
+//   own checks still run first.
+// - handlers: the tile's handler is `void(page)`, which checks the tile has the focus
+//   (0x140DC17D0(page, name), the name a String* in a global) and then does what the tile did on
+//   the Xbox. The handler itself is hooked (hook_function): with the focus, it opens the page
+//   instead; without it, the game's handler runs (it moves the focus to the tile).
 struct GameTile {
     const char* name;
-    uintptr_t calls[2];              // the CALL instructions (rva)
-    const char* buttons[2];          // the tiles in A_PauseMenu.xaml
+    uintptr_t calls[2];              // calls kind: the CALL instructions (rva), else 0
+    const char* buttons[2];          // the tiles in A_PauseMenu.xaml; the second (the PORSCHE tab's) may be NULL for none
+    uintptr_t handlers[2];           // handlers kind: the tiles' handlers (rva), else 0 (and 0 for a tile it hasn't)
+    uintptr_t names[2];              // handlers kind: the globals holding the tiles' names (rva)
 };
 constexpr GameTile kTiles[] = {
     // PART_Button_Achievements (0x140DBD610, on the PROGRESS tab) and the PORSCHE tab's
     // PART_Button_Panama_Achievements (0x140DBF150, which first checks the tile has the focus)
-    {"Achievements", {0x0DBD635, 0x0DBF185}, {"PART_Button_Achievements", "PART_Button_Panama_Achievements"}},
+    {"Achievements", {0x0DBD635, 0x0DBF185}, {"PART_Button_Achievements", "PART_Button_Panama_Achievements"}, {}, {}},
+    // PART_Button_ForzaHub (on the COMMUNITY tab), which on the Xbox opened the Forza Hub app (a state-machine
+    // event, or 0x141422F10 once the page's +0x310 is set). Only that one: the PORSCHE tab's
+    // PART_Button_Panama_ForzaHub (0x140DBF360, name 0x142E10818) keeps doing what it does, so the PORSCHE tab stays the DLC's.
+    {"ForzaHub", {}, {"PART_Button_ForzaHub", nullptr}, {0x0DBE2D0, 0}, {0x2E10AA8, 0}},
 };
 // Where the player finds each tile, for the row of a page that's only on its tile: whole sentences, so each
 // language words them its own way, with the tabs' and the tile's names as the game shows them there.
-const char* const kTileOnlyThere[] = {"Open it from Pause > PROGRESS > ACHIEVEMENTS, or the PORSCHE tab's ACHIEVEMENTS tile."};
-const char* const kTileToo[]       = {"Pause > PROGRESS > ACHIEVEMENTS opens it too."};
+const char* const kTileOnlyThere[] = {"Open it from Pause > PROGRESS > ACHIEVEMENTS, or the PORSCHE tab's ACHIEVEMENTS tile.",
+                                      "Open it from Pause > COMMUNITY > FORZA HUB."};
+const char* const kTileToo[]       = {"Pause > PROGRESS > ACHIEVEMENTS opens it too.", "Pause > COMMUNITY > FORZA HUB opens it too."};
 constexpr std::size_t kTileCount = sizeof kTiles / sizeof kTiles[0];
 // the page in g_pages that has each tile, or -1 (guarded by g_mu)
 std::array<int, kTileCount> g_tile_page = [] {
@@ -3725,7 +3737,8 @@ bool write_pause_menu() {
             }
             bool any = false;
             for (const char* b : kTiles[t].buttons)
-                if (add_tile_text(page, b, t)) any = true;
+                if (!b) continue;
+                else if (add_tile_text(page, b, t)) any = true;
                 else slog(std::string(b) + " doesn't look as expected; it shows no text or colours");
             if (any) res += icon_tile_text_template(t);
         }
@@ -3737,6 +3750,75 @@ bool write_pause_menu() {
     if (!red_badge(page, tab_at)) slog("couldn't make the MODS tab's badge red; it's the game's colour");
     return set_file(&g_owner_mod, "UI/Scenes/Anthem/A_PauseMenu.xaml", page.data(), page.size()) != 0;
 }
+
+// close_menus: a mod page leaves the pause menu for the road. A HUD page can only leave by "back", so back from a mod
+// page goes through a sticky check in the flow (write_pause_flow): set, it goes where the pause menu's own B goes
+// (unpause_and_exit_to_hud) and clears it; unset, to the pause menu as before. The sticky is one of the game's own
+// (stickies are an enum, UISticky): CarMeetEnteredViaQuitShowdownForSolo, a one-shot flag the flows set (pause.xml's
+// quit-showdown) and check and clear straight away (car_meet.xml); set here only for the moment it takes the page to
+// go back, and cleared on the way. It's set as the flow's add_sticky does (States::AddSticky, 0x140945830): the name to
+// its id (0x14087ECA0), the "bool" type (0x1418A1F60, 0x14189FF70), "true" parsed (0x1418A0170, checked 0x1418A20A0),
+// a copy (0x141898190) stored in the UI manager's stickies (0x140940720, manager *0x1434E43B8). Then the page goes
+// back as B makes it (its vtable +0x518).
+bool g_flow_close = false;   // pause.xml has the check
+constexpr const char* kCloseSticky = "CarMeetEnteredViaQuitShowdownForSolo";
+std::atomic<bool> g_close_wanted{false};
+void* g_box_choosing = nullptr;   // in a mod's box's on_choose: the page under the box (close_menus from there)
+struct MsvcStr {
+    union {
+        char buf[16];
+        const char* ptr;
+    };
+    std::size_t size, cap;
+};
+MsvcStr msvc_str(const char* t) {
+    MsvcStr m{};
+    m.size = std::strlen(t);
+    if (m.size < 16) std::memcpy(m.buf, t, m.size + 1), m.cap = 15;
+    else m.ptr = t, m.cap = m.size;
+    return m;
+}
+bool set_close_sticky() {
+    MsvcStr name = msvc_str(kCloseSticky), data = msvc_str("true");
+    int id       = -1;
+    reinterpret_cast<void (*)(const MsvcStr*, int*)>(g_base + 0x087ECA0)(&name, &id);
+    if (id < 0) return false;
+    void* types = reinterpret_cast<void* (*)()>(g_base + 0x18A1F60)();
+    void* type  = types ? reinterpret_cast<void* (*)(void*, const char*)>(g_base + 0x189FF70)(types, "bool") : nullptr;
+    if (!type) return false;
+    alignas(16) uint8_t var[16] = {}, copy[16] = {};
+    reinterpret_cast<void (*)(void*, const MsvcStr*, void*)>(g_base + 0x18A0170)(var, &data, type);
+    const bool ok = reinterpret_cast<bool (*)(void*)>(g_base + 0x18A20A0)(var);
+    if (ok) {
+        void* v   = reinterpret_cast<void* (*)(void*, void*)>(g_base + 0x1898190)(copy, var);
+        void* mgr = *reinterpret_cast<void**>(g_base + 0x34E43B8);
+        if (mgr) reinterpret_cast<void (*)(void*, int, void*)>(g_base + 0x0940720)(mgr, id, v);
+    }
+    if (void* o = *reinterpret_cast<void**>(var + 8)) (*reinterpret_cast<void (***)(void*)>(o))[3](o);
+    return ok;
+}
+uintptr_t g_close_fault = 0, g_close_fault_code = 0, g_close_fault_at = 0;
+int close_filter(EXCEPTION_POINTERS* ep) {
+    g_close_fault      = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
+    g_close_fault_code = ep->ExceptionRecord->ExceptionCode;
+    g_close_fault_at   = ep->ExceptionRecord->NumberParameters > 1 ? ep->ExceptionRecord->ExceptionInformation[1] : 0;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+bool fire_close_guarded(void* page) {
+    __try {
+        if (!set_close_sticky()) return false;
+        void** vt = *reinterpret_cast<void***>(page);
+        reinterpret_cast<bool (*)(void*)>(vt[0x518 / 8])(page);   // back, as B
+        return true;
+    } __except (close_filter(GetExceptionInformation())) {
+        char b[160];
+        std::snprintf(b, sizeof b, "close_menus: fault %08llX at game+0x%llX (address %llX)", static_cast<unsigned long long>(g_close_fault_code),
+                      static_cast<unsigned long long>(g_close_fault - g_base), static_cast<unsigned long long>(g_close_fault_at));
+        slog(b);
+        return false;
+    }
+}
+bool fire_close(void* page) { return fire_close_guarded(page); }
 
 // The Marketplace tiles' events go to a node of ours that shows the HUD page (as one of the
 // tab's pages) and comes back to the pause menu. (A HUD page can only leave by "back": an
@@ -3752,11 +3834,23 @@ bool write_pause_flow() {
         slog("stateflow pause.xml doesn't look as expected; no MODS tab");
         return false;
     }
+    // back from the page: to the pause menu, or (close_menus: a sticky set just before) out of it, where the pause
+    // menu's own B goes; the sticky is cleared on the way
+    const std::string sticky = kCloseSticky;
     flow.insert(n, "<node id=\"_fh2mod_page\" state=\"ui_screens.show_hud_options\">\r\n"
-                   "      <exit id=\"back\" target=\"pause_menu.enterback\" />\r\n"
+                   "      <exit id=\"back\" target=\"_fh2mod_page_back\" />\r\n"
+                   "    </node>\r\n\r\n    "
+                   "<node id=\"_fh2mod_page_back\" state=\"global.check_bool_sticky\" name=\"" + sticky + "\">\r\n"
+                   "      <exit id=\"true\" target=\"_fh2mod_page_close\" />\r\n"
+                   "      <exit id=\"false\" target=\"pause_menu.enterback\" />\r\n"
+                   "      <exit id=\"unset\" target=\"pause_menu.enterback\" />\r\n"
+                   "    </node>\r\n\r\n    "
+                   "<node id=\"_fh2mod_page_close\" state=\"global.clear_sticky\" name=\"" + sticky + "\">\r\n"
+                   "      <exit target=\"unpause_and_exit_to_hud\" />\r\n"
                    "    </node>\r\n\r\n    ");
     flow.replace(e, exit.size(), "<exit id=\"car_packs\" target=\"_fh2mod_page\" />");
-    return set_file(&g_owner_mod, "stateflow/pause.xml", flow.data(), flow.size()) != 0;
+    g_flow_close = set_file(&g_owner_mod, "stateflow/pause.xml", flow.data(), flow.size()) != 0;
+    return g_flow_close;
 }
 
 // ---- the Mods tile ---------------------------------------------------------------------------
@@ -4611,7 +4705,7 @@ bool call_on_button(FH2PageButtonFn fn, void* user, const char* key, int button,
 // arrows (23-26) and the number pad's 8/2/4/6 together, LB PageUp (19) and RB PageDown (20) (seen
 // on a pad in game). The table's other pairs, the shifts (116, 117) and the controls (118, 119),
 // aren't the bumpers.
-bool g_custom_handled[7] = {};   // per FH2_BUTTON_: the press was handled, so its release is too
+bool g_custom_handled[8] = {};   // per FH2_BUTTON_: the press was handled, so its release is too
 std::set<int> g_buttons_seen;
 
 int pad_button(int key) {
@@ -4622,12 +4716,21 @@ int pad_button(int key) {
         case 68: return FH2_BUTTON_Y;
         case 19: return FH2_BUTTON_LB;
         case 20: return FH2_BUTTON_RB;
+        case 13: return FH2_BUTTON_VIEW;   // View (seen on a pad in game)
         default: return 0;
     }
 }
 
 bool custom_page_button(void* page, int j, int button, bool pressed) {
     const int code = pad_button(button);
+    // a focus a box's on_choose asked for (pages_focus) that no button's release has applied yet: the next press of
+    // any button does, and goes no further (after a box, the focus may be on an element that's gone)
+    if (pressed && !g_focus_again.empty() && !code) {
+        slog("focusing " + g_focus_again + " at a press of button " + std::to_string(button));
+        focus_named(page, g_focus_again.c_str());
+        g_focus_again.clear();
+        return true;
+    }
     if (!code) {
         const bool dpad = (button >= 23 && button <= 26) || button == 76 || button == 78 || button == 80 || button == 82;
         if (pressed && !dpad && g_buttons_seen.insert(button).second) slog("button " + std::to_string(button) + " on a mod's page");
@@ -4657,6 +4760,11 @@ bool custom_page_button(void* page, int j, int button, bool pressed) {
             }
         }
         g_custom_handled[code] = r != FH2_PAGE_IGNORED;
+        if (g_close_wanted.exchange(false)) {   // close_menus from on_button: the page leaves the pause menu
+            if (!fire_close(page)) slog("close_menus: firing the page's event crashed");
+            if (r == FH2_PAGE_HANDLED_SELECT) play_sound(kSoundSelect);
+            return true;
+        }
         if (r == FH2_PAGE_HANDLED_SELECT) play_sound(kSoundSelect);
         else if (r == FH2_PAGE_HANDLED_BACK) play_sound(kSoundBack, RVA_BACK_SOUNDS);
     } else if (!g_focus_again.empty()) {
@@ -4925,11 +5033,59 @@ void** d_tile_command(void* page, void** out, int command) {
     open_hub_page(page, kHubTilePage + T);
     return out;
 }
+// The handlers kind (see kTiles): the tile's handler, `void(page)`. With the tile focused it opens the page;
+// otherwise the game's handler runs, which only moves the focus to the tile.
+using TileHandlerFn = void (*)(void* page);
+using TileFocusedFn = bool (*)(void* page, void* name);
+TileHandlerFn o_tile_handler[kTileCount][2] = {};
+
+template <int T, int S>
+void d_tile_handler(void* page) {
+    int j = -1;
+    {
+        std::scoped_lock lk{g_mu};
+        j = g_tile_page[T];
+    }
+    if (j < 0 || !o_car_packs) return o_tile_handler[T][S](page);
+    void* name = *reinterpret_cast<void**>(g_base + kTiles[T].names[S]);
+    if (!name || !reinterpret_cast<TileFocusedFn>(g_base + 0x0DC17D0)(page, name)) return o_tile_handler[T][S](page);
+    slog(std::string("the ") + kTiles[T].name + " tile: opening a mod's page");
+    open_hub_page(page, kHubTilePage + T);
+}
+
 void* const kTileDetours[kTileCount][2] = {
     {reinterpret_cast<void*>(&d_tile_command<0, 0>), reinterpret_cast<void*>(&d_tile_command<0, 1>)},
+    {reinterpret_cast<void*>(&d_tile_handler<1, 0>), reinterpret_cast<void*>(&d_tile_handler<1, 1>)},
 };
 
-// Hooks the calls of the tiles that have a page. Where the code isn't as expected, the tile
+// Whether tile t's code is as expected, for its kind.
+bool tile_code_matches(std::size_t t) {
+    bool ok = true;
+    if (kTiles[t].calls[0]) {
+        // mov r8d, 0xFE; mov rcx, rbx; call 0x140CB47B0
+        for (uintptr_t call : kTiles[t].calls) {
+            const int32_t rel = static_cast<int32_t>(0x0CB47B0 - (call + 5));
+            uint8_t expect[14] = {0x41, 0xB8, 0xFE, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xCB, 0xE8};
+            std::memcpy(expect + 10, &rel, 4);
+            ok = ok && code_matches(call - 9, expect, sizeof expect);
+        }
+        return ok;
+    }
+    // push rbx; sub rsp, 0x20; mov rdx, [name]; mov rbx, rcx; call 0x140DC17D0
+    for (int c = 0; c < 2; ++c) {
+        const uintptr_t h = kTiles[t].handlers[c];
+        if (!h) continue;   // the tile has no second one
+        const int32_t name_rel = static_cast<int32_t>(kTiles[t].names[c] - (h + 13));
+        const int32_t call_rel = static_cast<int32_t>(0x0DC17D0 - (h + 21));
+        uint8_t expect[21] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x15, 0, 0, 0, 0, 0x48, 0x8B, 0xD9, 0xE8};
+        std::memcpy(expect + 9, &name_rel, 4);
+        std::memcpy(expect + 17, &call_rel, 4);
+        ok = ok && code_matches(h, expect, sizeof expect);
+    }
+    return ok;
+}
+
+// Hooks the calls (or handlers) of the tiles that have a page. Where the code isn't as expected, the tile
 // keeps doing what it did, and the page is only under Installed mods.
 void hook_tiles(FH2Mod* m) {
     for (std::size_t t = 0; t < kTileCount; ++t) {
@@ -4937,19 +5093,16 @@ void hook_tiles(FH2Mod* m) {
             std::scoped_lock lk{g_mu};
             if (g_tile_page[t] < 0) continue;
         }
-        // mov r8d, 0xFE; mov rcx, rbx; call 0x140CB47B0
-        bool ok = true;
-        for (uintptr_t call : kTiles[t].calls) {
-            const int32_t rel = static_cast<int32_t>(0x0CB47B0 - (call + 5));
-            uint8_t expect[14] = {0x41, 0xB8, 0xFE, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xCB, 0xE8};
-            std::memcpy(expect + 10, &rel, 4);
-            ok = ok && code_matches(call - 9, expect, sizeof expect);
-        }
+        bool ok = tile_code_matches(t);
         std::vector<FH2Hook*> made;
         for (int c = 0; c < 2 && ok; ++c) {
+            if (!kTiles[t].calls[c] && !kTiles[t].handlers[c]) continue;   // the tile has no second one
             const std::string name = std::string(kTiles[t].name) + " tile" + (c ? " (PORSCHE tab)" : "");
-            FH2Hook* h = g_api->hook_call(m, name.c_str(), reinterpret_cast<void*>(g_base + kTiles[t].calls[c]), kTileDetours[t][c],
-                                          reinterpret_cast<void**>(&o_tile_command[t][c]));
+            FH2Hook* h = kTiles[t].calls[0]
+                             ? g_api->hook_call(m, name.c_str(), reinterpret_cast<void*>(g_base + kTiles[t].calls[c]), kTileDetours[t][c],
+                                                reinterpret_cast<void**>(&o_tile_command[t][c]))
+                             : g_api->hook_function(m, name.c_str(), reinterpret_cast<void*>(g_base + kTiles[t].handlers[c]), kTileDetours[t][c],
+                                                    reinterpret_cast<void**>(&o_tile_handler[t][c]));
             ok = h != nullptr;
             if (h) made.push_back(h);
         }
@@ -5612,7 +5765,7 @@ bool show_box_page(void* page, int idx, int p) {
     const std::size_t n   = b.spec.choices.size();
     const int pages       = box_pages(n);
     p                     = std::clamp(p, 0, pages - 1);
-    std::vector<int> items = box_page_items(n, p);
+    std::vector<int> items = box_page_items(n, p, !b.spec.no_back);
     std::vector<FakeLocString*> labels;
     for (int it : items)
         labels.push_back(it >= 0 ? b.choices[it] : it == kBoxItemBack ? b.back : it == kBoxItemPrevious ? g_loc_previous : g_loc_next);
@@ -5654,7 +5807,11 @@ void box_answered(void* page, int idx, uint32_t choice) {
     }
     UiCallback cb{mod, UiCb::box, page, b.page_index};
     ui_note_callback(mod);
+    g_box_choosing = page;
+    g_close_wanted = false;
     if (!call_box_choose(b.spec.on_choose, b.spec.user, b.spec.key.c_str(), choice)) crashed_in(mod, "on_choose for message box " + b.spec.key);
+    g_box_choosing = nullptr;
+    if (g_close_wanted.exchange(false) && page && !fire_close(page)) slog("close_menus: the page under the box couldn't go back");
 }
 
 // An answer from a box that isn't the one the platform has up (the game showing a stray second box) goes nowhere,
@@ -6254,8 +6411,11 @@ int pages_set_slot(FH2Mod* m, const char* key, int slot, int value) {
         old = g_pages[j].slots[slot].exchange(value);
     }
     // on the UI thread, in a callback for the page that's up: its bindings see it now (not the
-    // slot a binding is setting right now, from on_slot: that binding is in the middle of it)
-    if (old != value && g_in_callback && g_custom_shown.load() == j) notify_slot(slot, slot != g_setting_slot);
+    // slot a binding is setting right now, from on_slot: that binding is in the middle of it).
+    // A box's on_choose over the page counts too, as it does for the hint line (show_page_hint).
+    const UiCallbackState* cb = ui_callback_now();
+    const bool box_over_it    = cb && cb->mod == m && cb->kind == UiCb::box && cb->page_index == j;
+    if (old != value && (g_in_callback || box_over_it) && g_custom_shown.load() == j) notify_slot(slot, slot != g_setting_slot);
     return 1;
 }
 
@@ -6290,6 +6450,20 @@ int pages_set_tile_text(FH2Mod* m, const char* key, const char* text) {
 }
 
 int pages_focus(FH2Mod* m, const char* key, const char* name) {
+    // From a box's on_choose over the page: kept, and the page's next button press (custom_page_button) focuses it:
+    // the box is gone by then.
+    if (name && *name && !g_in_callback) {
+        const UiCallbackState* cb = ui_callback_now();
+        std::scoped_lock lk{g_mu};
+        const int j = page_index(m, key);
+        // (a box over the page, or the page's on_open: then the page's XAML is being written; the next press focuses it)
+        const bool open = cb && cb->mod == m && cb->kind == UiCb::page_open && j >= 0 && cb->page_index == j;
+        if (cb && cb->mod == m && (cb->kind == UiCb::box || open) && j >= 0 && cb->page_index == j && (open || j == g_custom_shown.load()) &&
+            (open || focusable_in(g_pages[j].xaml_written, name))) {
+            g_focus_again = name;
+            return 1;
+        }
+    }
     if (!name || !*name || !g_in_callback || !g_callback_page) return 0;
     {
         std::scoped_lock lk{g_mu};
@@ -6596,6 +6770,20 @@ int pages_add_text(FH2Mod* m, const char* name, FH2PageTextFn get, void* user) {
     PageText& t = g_page_texts.emplace_back();
     t.mod = m, t.name = n, t.prop = "FH2Mod_Text_" + n, t.get = get, t.user = user;
     log_line(m->name, "page text " + n + ": {Binding " + t.prop + "} in a game page it sets with set_file shows its text");
+    return 1;
+}
+
+// API: close the pause menu from a page's on_button (back through the flow's sticky check; see write_pause_flow).
+int pages_close_menus(FH2Mod* m) {
+    if (!g_flow_close) {
+        log_line(m->name, "close_menus: the pause flow couldn't be changed this session; the page stays");
+        return 0;
+    }
+    if ((!g_in_callback || !g_callback_page) && !g_box_choosing) {
+        log_line(m->name, "close_menus: only from a page's on_button or its message box's on_choose");
+        return 0;
+    }
+    g_close_wanted = true;
     return 1;
 }
 

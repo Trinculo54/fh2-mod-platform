@@ -52,6 +52,7 @@ struct BoxSpec {
     uint32_t focus = 0;
     FH2BoxChooseFn on_choose = nullptr;
     void* user = nullptr;
+    bool no_back = false;              // no Back line (FH2MessageBox.no_back)
     std::vector<std::string> cut;      // what was cut, for the log ("the title", "choice 2")
 };
 // False, with `why` for the log, when it can't be shown: no struct or too small, no title, no choices or too many,
@@ -61,7 +62,7 @@ bool read_box(const FH2MessageBox* box, BoxSpec& out, std::string& why);
 // items are, in order: Previous (after the first page), its choices, Next (before the last page), then Back.
 int box_pages(std::size_t n);
 int box_page_of(std::size_t n, uint32_t choice);
-std::vector<int> box_page_items(std::size_t n, int p);
+std::vector<int> box_page_items(std::size_t n, int p, bool back = true);
 
 // ---- UI sounds ---------------------------------------------------------------------------------------------------
 

@@ -83,6 +83,7 @@ int api_show_page_hint(FH2Mod* m, const char* key, int index, uint32_t kind) { r
 // page texts (API 11, settings.cpp)
 int api_add_page_text(FH2Mod* m, const char* name, FH2PageTextFn get, void* user) { return pages_add_text(m, name, get, user); }
 void api_page_text_changed(FH2Mod* m, const char* name, void* page) { pages_text_changed(m, name, page); }
+int api_close_menus(FH2Mod* m) { return pages_close_menus(m); }
 
 // ---- the callback scope and faults -------------------------------------------------------------------------------
 
@@ -107,6 +108,7 @@ void fill_ui_api(FH2ModApi& api) {
     api.show_page_hint   = api_show_page_hint;
     api.add_page_text     = api_add_page_text;
     api.page_text_changed = api_page_text_changed;
+    api.close_menus       = api_close_menus;
     ui_sounds_prepare(&api);
 }
 

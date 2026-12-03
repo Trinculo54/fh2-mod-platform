@@ -15,6 +15,7 @@ Everything is in [`include/fh2mod.h`](../include/fh2mod.h). This page goes throu
 | 9 | 2.8 | title-screen entries, choice rows, online play (FH2MP), sessions, save snapshots, hotkeys, commands, crash-dump memory |
 | 10 | 2.9 | text in the game's language, translations, and the UI templates (pop-ups, tips, message boxes, UI sounds and page help) |
 | 11 | 2.9.1 | page texts: a mod's text in one of the game's own pages |
+| 12 | 2.9.3 | `close_menus`, a message box with no Back item, the View button and 128 slots on a page of your own design |
 
 API 10 only adds members at the end, so a mod built for API 9 or older loads on platform 2.9.0 without a rebuild. A few rules did change in 2.9.0 for every mod: `set_file` refuses the platform's own UI files ([set_file](#set_file-and-clear_file-api-2)), a mod that shouldn't run online is stopped when FH2MP turns out to be online after the mods started ([Online play](#online-play-api-9)), and pop-ups and tips need declaring ([ui_uses](#ui_status-and-ui_uses)).
 
@@ -454,7 +455,7 @@ typedef struct FH2Page {
     const char* title;             /* "Achievements" (shown in capitals) */
     const char* label;             /* the row on your mod's page that opens it; NULL = the title */
     const char* description;       /* that row's description; may be NULL */
-    const char* tile;              /* a pause-menu tile that opens it: "Achievements", or NULL */
+    const char* tile;              /* a pause-menu tile that opens it: "Achievements", "ForzaHub", or NULL */
     FH2PageOpenFn on_open;         /* void (*)(void* user, const char* page_key); may be NULL */
     FH2PageSelectFn on_select;     /* void (*)(void* user, const char* page_key, const char* row_key); may be NULL */
     void* user;
@@ -474,7 +475,7 @@ typedef struct FH2PageRow {
 
 A page is a list of your own in the game's menus, laid out like your mod's page: each row has a label on the left and a value on the right, and the selected row's description shows beside the list, with your footer line at the bottom of it. It's for showing things (stats, a collection, what your mod has found) and, with `on_select`, for simple menus where A on a row does something.
 
-Your mod's own page under Pause > MODS > YOUR MODS gets a row for each of your pages (`label`, with `description` beside it and the value "Open"), and A on it shows the page; B goes back. A page can also take over a pause-menu tile that does nothing on PC. For now that's `"Achievements"`, the tile on the PROGRESS tab and the one on the PORSCHE tab, which on Xbox opened the console's achievements app. Only one mod can have a tile; a second one is told so in the log, and its page is still on its mod's page.
+Your mod's own page under Pause > MODS > YOUR MODS gets a row for each of your pages (`label`, with `description` beside it and the value "Open"), and A on it shows the page; B goes back. A page can also take over a pause-menu tile that does nothing on PC: `"Achievements"`, the tile on the PROGRESS tab and the one on the PORSCHE tab, which on Xbox opened the console's achievements app, or `"ForzaHub"`, the FORZA HUB tile on the COMMUNITY tab, which opened the Forza Hub app (the PORSCHE tab's FORZA HUB tile is left as it is). Only one mod can have a tile; a second one is told so in the log, and its page is still on its mod's page.
 
 Add pages from `fh2mod_init`. `add_page` returns 1, or 0 with the reason in the log. Pages are written when every mod's `fh2mod_init` has returned, and a page added later only shows from the next launch.
 
@@ -558,11 +559,11 @@ A fragment that fails is refused: `set_page_xaml` returns 0 and the log says whi
 
 As with rows, the XAML is copied, and the page is written from the last you set each time it opens, so it's static: put your data straight into it, and call `set_page_xaml` again when it changes (or from `on_open`). On your mod's page under MODS > YOUR MODS such a page shows its rows if you've set any, and otherwise its row is dim and says where the tile is ("Open it from Pause > PROGRESS > ACHIEVEMENTS, or the PORSCHE tab's ACHIEVEMENTS tile."); a page of your own design needs a tile to be seen.
 
-**Slots** are what makes it move. Each page has 16 ints, slot 0 to 15, which its XAML binds by name: `{Binding FH2Mod_Slot_<n>, Mode=TwoWay}` (a list's `SelectedIndex`, say), and `{Binding FH2Mod_Slot_<n>_Is_<v>}`, true while slot n is v (v from 0 to 9999). The platform puts three converters in the page's resources for `Visibility`: `FH2Mod_ShowIf` (collapsed when false), `FH2Mod_ShowIfHidden` (hidden when false: it keeps its place, and can take the focus as soon as it shows) and `FH2Mod_HideIf`. Slots are 0 when the page opens; set any you want otherwise from `on_open`. When a binding changes one, `on_slot` tells you. `get_page_slot` reads one; `set_page_slot` changes one, and from inside `on_button` the page's bindings see it at once. From `on_slot` they do too, except for the slot a binding is setting at that moment. Set from anywhere else, a slot is only stored: the page doesn't show it, and opening resets it.
+**Slots** are what makes it move. Each page has 128 ints, slot 0 to 127 (`FH2_PAGE_SLOTS`; 16 before API 12), which its XAML binds by name: `{Binding FH2Mod_Slot_<n>, Mode=TwoWay}` (a list's `SelectedIndex`, say), and `{Binding FH2Mod_Slot_<n>_Is_<v>}`, true while slot n is v (v from 0 to 9999). The platform puts three converters in the page's resources for `Visibility`: `FH2Mod_ShowIf` (collapsed when false), `FH2Mod_ShowIfHidden` (hidden when false: it keeps its place, and can take the focus as soon as it shows) and `FH2Mod_HideIf`. Slots are 0 when the page opens; set any you want otherwise from `on_open`. When a binding changes one, `on_slot` tells you. `get_page_slot` reads one; `set_page_slot` changes one, and from inside `on_button` the page's bindings see it at once. From `on_slot` they do too, except for the slot a binding is setting at that moment, and from platform 2.9.3 so do they from the `on_choose` of a message box shown over the page. Set from anywhere else, a slot is only stored: the page doesn't show it, and opening resets it.
 
 A list's `SelectedIndex` follows the focus, and goes to -1 while the focus is outside the list: the game's list items are only selected while they have it. So don't show things straight from a list's selection if the focus is going to leave it. Bind the list to one slot, and in `on_slot` copy the value to another when it's 0 or more; show things from that one. Otherwise, when the focus moves to what you're showing, it hides, and the game moves the focus back to the page's main list.
 
-**Buttons.** A, B, X, Y, LB and RB go to `on_button` first (`FH2_BUTTON_A`, `FH2_BUTTON_B`, `FH2_BUTTON_X`, `FH2_BUTTON_Y`, `FH2_BUTTON_LB`, `FH2_BUTTON_RB`). Return `FH2_PAGE_IGNORED` for what they usually do (B leaves the page; A does nothing on a page of your own design; the others whatever the game does with them there), or `FH2_PAGE_HANDLED`, `FH2_PAGE_HANDLED_SELECT` or `FH2_PAGE_HANDLED_BACK`, which also play the menus' select or back sound. From `on_button`, `focus_page_element` moves the focus to a `Button`, `Slider` or `local:SpinnerControl` your XAML names (`x:Name`); other elements can't take the focus that way. A list whose `KeyboardNavigation.DirectionalNavigation` is `Contained` keeps the d-pad inside it, so moving between two lists is yours to do: A into the second, B back, say. The page puts the focus back on `OptionsList` whenever it's lost, so while the focus is on another list, switch `OptionsList` off (`IsEnabled` bound to a slot), and switch it back on before focusing it again. Other buttons aren't passed on; the log names their codes (other than the d-pad's) the first time each is pressed on a page of your own design. To show what LB and RB do, the help bar takes `local:ControllerButtonPanel.LBumperDescription` and `RBumperDescription` (`{local:Loc HelpButtons.IDS_Previous}` and `IDS_Next` are the game's "Previous" and "Next").
+**Buttons.** A, B, X, Y, LB and RB go to `on_button` first (`FH2_BUTTON_A`, `FH2_BUTTON_B`, `FH2_BUTTON_X`, `FH2_BUTTON_Y`, `FH2_BUTTON_LB`, `FH2_BUTTON_RB`), and from API 12 the View button too (`FH2_BUTTON_VIEW`). Return `FH2_PAGE_IGNORED` for what they usually do (B leaves the page; A does nothing on a page of your own design; the others whatever the game does with them there), or `FH2_PAGE_HANDLED`, `FH2_PAGE_HANDLED_SELECT` or `FH2_PAGE_HANDLED_BACK`, which also play the menus' select or back sound. From `on_button`, `focus_page_element` moves the focus to a `Button`, `Slider` or `local:SpinnerControl` your XAML names (`x:Name`); other elements can't take the focus that way. From platform 2.9.3 it also works from the page's `on_open` and from the `on_choose` of a box shown over the page: the focus is kept and the page's next button press moves it there, and that press goes no further (the box is gone by then, and on `on_open` the page isn't up yet). A list whose `KeyboardNavigation.DirectionalNavigation` is `Contained` keeps the d-pad inside it, so moving between two lists is yours to do: A into the second, B back, say. The page puts the focus back on `OptionsList` whenever it's lost, so while the focus is on another list, switch `OptionsList` off (`IsEnabled` bound to a slot), and switch it back on before focusing it again. Other buttons aren't passed on; the log names their codes (other than the d-pad's) the first time each is pressed on a page of your own design. To show what LB and RB do, the help bar takes `local:ControllerButtonPanel.LBumperDescription` and `RBumperDescription` (`{local:Loc HelpButtons.IDS_Previous}` and `IDS_Next` are the game's "Previous" and "Next").
 
 A two-pane page, a list of sections and the last selected section's items beside it (slot 0: the list's selection, slot 1: which list has the focus, slot 2: the section shown):
 
@@ -1066,6 +1067,7 @@ typedef struct FH2MessageBox {
     uint32_t focus;                /* the choice the focus starts on */
     FH2BoxChooseFn on_choose;      /* may be NULL */
     void* user;
+    uint32_t no_back;              /* API 12: nonzero for no Back item (a box that only says something) */
 } FH2MessageBox;
 ```
 
@@ -1077,7 +1079,8 @@ The game's own message box over the page the player is on: the screen behind blu
 - **A box or the game, not both**: a title-screen entry's `on_press` or `on_choose` that shows a box and returns `FH2_TITLE_START` keeps the box, and the game doesn't start (the log says so). Return `FH2_TITLE_HANDLED` whenever you show one.
 - **Text.** The title is shown in capitals made in the player's language, cut at 30 characters; the message at 200, wrapped; each choice at 32. Cut text ends in an ellipsis, and the log says what was cut. The text reaches the game's box as UTF-16, so any letter its fonts have shows.
 - **Choices.** 1 to 99, and the platform adds the game's Back as the last item. Over 10, they're shown 8 at a time, with Previous and Next items and the page's number after the title, as the title screen's lists are. The box opens on the page holding `focus`; the game's box puts the cursor on that page's first item.
-- **`on_choose`** gets the choice (from 0) or `FH2_BOX_BACK`, for the Back item or the B button, on the game's UI thread: keep it short, and don't call into the game from it. Previous and Next don't call it. It may never be called if the player leaves the box another way (and B calls nothing in a session where the game's code for it isn't as expected, which the log says), so never rely on it being called. From it, `show_toast`, `set_tip_seen`, `show_page_hint` and `play_ui_sound` work; `show_message_box` doesn't.
+- **`no_back`** (API 12): a box that only tells the player something, with one choice ("OK"), can leave out the Back item. B still closes it, and `on_choose` gets `FH2_BOX_BACK`. It only applies to a box whose choices fit one page; an older platform ignores it and shows Back.
+- **`on_choose`** gets the choice (from 0) or `FH2_BOX_BACK`, for the Back item or the B button, on the game's UI thread: keep it short, and don't call into the game from it. Previous and Next don't call it. It may never be called if the player leaves the box another way (and B calls nothing in a session where the game's code for it isn't as expected, which the log says), so never rely on it being called. From it, `show_toast`, `set_tip_seen`, `show_page_hint` and `play_ui_sound` work, and from platform 2.9.3, for a box over a page of yours, `set_page_slot`, `focus_page_element` and `close_menus` (API 12) too; `show_message_box` doesn't.
 - **Writing one:** ask a question in the title; say in the message what happens and what's kept; put the safe answer first, where the cursor starts; add no Back of your own.
 - **Logged**: the box shown, with its title and key, and the answer ("message box answered: RESET YOUR PROGRESS? -> Keep my progress").
 - **Returns** 1 if shown (or, from a tile page's `on_open`, on its way), 0 if not: not from a callback, `on_open` as YOUR MODS opens, a box already shown from this callback or still coming up, no title or no choices (the log says why).
@@ -1243,6 +1246,28 @@ Things to know:
 - **A small set of texts.** The game keeps every different text for the session. Past 256 different texts for one name, new ones read as empty and the log says so. A fixed list of phrases is what this is for, not a clock.
 - **One owner per file.** As for every `set_file`: two mods that both replace the same game page can't both win. Say in your README which page you replace.
 - **A page of the game's that fails to load crashes the game.** Use only resources the page already has, and test the page with your mod turned off too (`clear_file` when it's off).
+
+## Closing the menus (API 12)
+
+```c
+int close_menus(FH2Mod* mod);
+```
+
+For a page on a tile whose action starts something in the world (a mode, an editor, a drive): the player goes straight back to driving, as the pause menu's own B does it, instead of backing out page by page.
+
+- **Only from the page's `on_button`**, or from the `on_choose` of a message box shown over it. Once your callback returns, the page closes, the pause menu goes with it and the game unpauses. Anywhere else it returns 0 and the page stays.
+- **How.** The platform's `pause.xml` sends the page's `back` through a check on one of the game's sticky flags; `close_menus` sets the flag and goes back, so the stateflow takes its `unpause_and_exit_to_hud` path, the one the pause menu's B takes. No presses are faked. In a session where the platform couldn't put that check in its `pause.xml`, it returns 0 and the log says so.
+- **Guard it.** `if (api->api_version >= 12)` (or `api->size`): an older platform's `FH2ModApi` ends before it.
+
+```c
+static int on_button(void* user, const char* page_key, int button) {
+    if (button != FH2_BUTTON_A) return FH2_PAGE_IGNORED;
+    start_my_mode_when_driving();
+    if (g_api->api_version < 12 || !g_api->close_menus(g_mod))
+        tell_the_player_to_go_back();   /* the page stays */
+    return FH2_PAGE_HANDLED_SELECT;
+}
+```
 
 ## Crash reports
 

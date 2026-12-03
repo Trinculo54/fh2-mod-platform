@@ -134,18 +134,20 @@ g_hud->show_hud_layer(g_mod, FH2_HUD_PART_CANVAS);   // FH2_HUD_PART_ALL leaves 
 
   | Name | What | Where it can go |
   |---|---|---|
-  | `{Binding N0}` to `N31` | a number | a `TranslateTransform`'s `X` or `Y`, a `RotateTransform`'s `Angle`, a `ScaleTransform`'s `ScaleX` or `ScaleY`, an `ed:Arc`'s `EndAngle`, an `Opacity` |
-  | `{Binding T0}` to `T15` | a text | a `Text` |
-  | `{Binding B0}` to `B15` | a switch | a `DataTrigger`'s `Binding` with `Value="True"` or `"False"`, or a `Visibility` with `, Converter={StaticResource A_FZBooleanToVisibilityConverter}` (or `..._Inverse`) after the name |
+  | `{Binding N0}` to `N511` | a number | a `TranslateTransform`'s `X` or `Y`, a `RotateTransform`'s `Angle`, a `ScaleTransform`'s `ScaleX` or `ScaleY`, an `ed:Arc`'s `EndAngle`, an `Opacity` |
+  | `{Binding T0}` to `T95` | a text | a `Text` |
+  | `{Binding B0}` to `B31` | a switch | a `DataTrigger`'s `Binding` with `Value="True"` or `"False"`, or a `Visibility` with `, Converter={StaticResource A_FZBooleanToVisibilityConverter}` (or `..._Inverse`) after the name |
 
-- **Numbers** (`set_hud_canvas_numbers`, all of them in one call) are told to the page in the frame after they change, each one that changed, outside the 24-values budget. A number that doesn't change costs nothing, and one that does costs about what a playhead does (0.05 ms), so round to what can be seen: a tenth of a degree, half a pixel. **Texts** (`set_hud_canvas_text`, 64 characters) change on screen at most 10 times a second, like every text of the layer. **Switches** (`set_hud_canvas_switches`) are bits: bit 0 is `B0`. Everything is 0, empty and off until you set it, and a canvas that isn't on screen keeps what it showed.
+- **Numbers** (`set_hud_canvas_numbers`, all of them in one call) are told to the page in the frame after they change, each one that changed, outside the 24-values budget. A number that doesn't change costs nothing, and one that does costs about what a playhead does (0.05 ms), so round to what can be seen: a tenth of a degree, half a pixel. **Texts** (`set_hud_canvas_text`, 256 characters) change on screen at most 10 times a second, like every text of the layer. **Switches** (`set_hud_canvas_switches`) are bits: bit 0 is `B0`. Everything is 0, empty and off until you set it, and a canvas that isn't on screen keeps what it showed.
+
+The limits above are 2.9.3's. On 2.9.1 and 2.9.2 a canvas had 32 numbers, 16 texts of 64 characters, 16 switches and 64 bindings, and one over them is left out of the HUD page there: check `api->platform_version` if your canvas needs more. The interface is version 3 on all three.
 
 **What the check lets through.** The platform checks the XAML when it writes the HUD page, after every mod's `fh2mod_init`, because a page the game can't load takes the game down as the HUD opens. A canvas that doesn't pass is left out, with the reason in the log under your mod's name (`HUD canvas: left out of the HUD page: ...`), and the rest of your layer works as it would. It passes when:
 
 - its tags balance, and its elements have no prefix or one the page has: `local:` (the game's own controls) or `ed:` (`ed:Arc`);
 - every `{...}` is one of your own bindings where that kind of value goes, `{StaticResource K}` or `{DynamicResource K}` with a key every page of the game has (its text styles, material presets, converters), `{x:Type ...}` or `{x:Null}`;
 - a `Style="..."` names a Style for that element's own type, and an inline Style sits in the element's own `<X.Style>`;
-- it has no `x:Name`, no `x:Key`, no resources of its own and no pictures (`Source`), and at most 64 bindings.
+- it has no `x:Name`, no `x:Key`, no resources of its own and no pictures (`Source`), and at most 1024 bindings.
 
 **What's known to work.** Passing the check doesn't mean the game draws it as WPF would: its XAML reader is its own. These have been seen working in the HUD page:
 
