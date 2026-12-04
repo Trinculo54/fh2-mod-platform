@@ -414,7 +414,8 @@ typedef struct FH2ModApi {
     int (*get_page_slot)(FH2Mod* mod, const char* page_key, int slot);
     /* Sets a slot. From on_button or on_slot, the page's bindings see it
        straight away (from on_slot, except the slot being set), and from
-       platform 2.9.3 from the on_choose of a message box over the page. From
+       platform 2.9.3 from the on_choose of a message box over the page, and
+       from a thread of yours while the page is up at the game's next tick. From
        on_open, it's what the page opens with. Anywhere else, it's only
        stored: the page doesn't show it, and opening resets it. Returns 1,
        or 0 for no such page or slot. */
@@ -423,7 +424,8 @@ typedef struct FH2ModApi {
        in the page's XAML, from on_button. Returns 1 if it did. From platform
        2.9.3, from on_open or a box's on_choose over the page, it's kept and
        the page's next button press moves it (that press goes no further);
-       it returns 1 then too. */
+       it returns 1 then too. From a thread of yours while the page is up,
+       it moves at the game's next tick. */
     int (*focus_page_element)(FH2Mod* mod, const char* page_key, const char* name);
     /* A line of text on the tile your page has taken over, at its bottom
        left in the game's own style for a tile's count (a club tile's
@@ -830,6 +832,26 @@ typedef struct FH2ModApi {
        flow couldn't be changed this session (the page stays). Check api_version >= 12 (or
        api->size) before calling: an older platform's FH2ModApi ends before it. */
     int (*close_menus)(FH2Mod* mod);
+    /* The icon on the tile your page has taken over, instead of the game's: a texture as
+       the game's XAML names one, "/ForzaUI;component/Textures/Anthem/Icons/PauseMenu/
+       RoadTripProgress.png" (one of the game's, or one of yours given with set_file).
+       Only that tile changes (the game's other tiles with the same icon keep it). It fills
+       the tile without stretching, so a photo works too: then make the title white with
+       set_page_tile_colors(mod, key, 0, 0xFFFFFFFF) (a background colour would tint it). From
+       fh2mod_init: the pause menu is written once. NULL or "" for the game's. Returns 1,
+       or 0 for no such page, a page not on a tile, or a path that isn't one (up to 200
+       characters, none of " < > &). */
+    int (*set_page_tile_icon)(FH2Mod* mod, const char* page_key, const char* icon);
+    /* The game's map, as its map button opens it while driving in free roam. From any
+       thread; it opens at the game's next free-roam update (within 5 s, or not at all).
+       Returns 1, or 0 in a session where the map button's code couldn't be hooked. */
+    int (*open_map)(FH2Mod* mod);
+    /* The player's car to the road nearest `at` (x, y, z), with the game's own fast
+       travel: its loading screen, the world streamed in there, the car put down on the
+       road and driving again. From any thread; it starts at the game's next free-roam
+       update (within 5 s, or not at all), so only while driving in free roam. Returns 1,
+       or 0 in a session where it couldn't be set up (the log says why). */
+    int (*fast_travel)(FH2Mod* mod, const float* at);
 } FH2ModApi;
 
 /* Called on the game's UI thread when the player changes a row: keep it

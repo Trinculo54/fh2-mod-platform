@@ -325,6 +325,9 @@ int pages_show_hint(FH2Mod* mod, const char* page_key, int index, uint32_t kind)
 int pages_add_text(FH2Mod* mod, const char* name, FH2PageTextFn get, void* user);
 void pages_text_changed(FH2Mod* mod, const char* name, void* page);
 int pages_close_menus(FH2Mod* mod);
+int pages_set_tile_icon(FH2Mod* mod, const char* page_key, const char* icon);
+int pages_open_map(FH2Mod* mod);
+int pages_fast_travel(FH2Mod* mod, const float* at);
 int settings_show_box(FH2Mod* mod, const FH2MessageBox* box);
 // Title-screen entries (API 9).
 int title_add(FH2Mod* mod, const FH2TitleEntry* entry);

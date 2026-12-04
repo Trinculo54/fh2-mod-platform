@@ -19,6 +19,8 @@ Everything below is added: nothing you use changes. Check `api_version >= 12` (o
 ### API 12
 
 - **`close_menus`.** From a tile page's `on_button`, or the `on_choose` of a message box shown over it: once the callback returns, the page closes, the pause menu goes with it and the game unpauses, as the pause menu's own B does it. For a page whose action starts something in the world (a mode, an editor, a drive), so the player doesn't back out page by page. No presses are faked: the page's `back` goes through a check in the platform's `pause.xml` that takes the stateflow's `unpause_and_exit_to_hud` path. See [Closing the menus](api.md#closing-the-menus-api-12).
+- **`open_map` and `fast_travel`.** The game's map, as its map button opens it, and the game's own fast travel to a point, over its loading screen, from free roam. See [The map and fast travel](api.md#the-map-and-fast-travel-api-12).
+- **`set_page_tile_icon`.** The icon on your page's tile, in place of the game's: a texture path, one of the game's or your own. Only your tile changes. From `fh2mod_init`. See [A tile's icon](api.md#a-tiles-icon-api-12).
 - **`FH2MessageBox.no_back`.** Nonzero leaves the Back item out of a box whose choices fit one page, for a box that only tells the player something (its one choice "OK"). B still closes it, and `on_choose` gets `FH2_BOX_BACK`. The member is new at the end of the struct; an older platform ignores it.
 - **The View button** reaches a page of your own design's `on_button` as `FH2_BUTTON_VIEW`.
 - **128 slots a page** (`FH2_PAGE_SLOTS`), up from 16.
@@ -26,6 +28,7 @@ Everything below is added: nothing you use changes. Check `api_version >= 12` (o
 ### Pages
 
 - **`set_page_slot` from a box's `on_choose`** over your page now shows on the page at once, as it does from `on_button` (before, it was only stored).
+- **`set_page_slot` and `focus_page_element` from a thread of your own** (a keyboard's answer, a file watcher) while the page is up now show at the game's next tick, as `page_text_changed` does. Before, they were only stored until the page's next button press, so a mod had to wait for the player.
 - **`focus_page_element` from a box's `on_choose`, or from the page's `on_open`,** is kept and applied by the page's next button press, which goes no further: the box is gone by then, and on `on_open` the page isn't up yet. It returns 1 when it's kept.
 - **`"ForzaHub"`** is a new value for `FH2Page.tile`: the COMMUNITY tab's FORZA HUB tile. One mod per tile, as for `"Achievements"`. A page on it gets the row hint "Open it from Pause > COMMUNITY > FORZA HUB." (in English until translations have it).
 

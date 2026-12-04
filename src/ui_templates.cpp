@@ -84,6 +84,9 @@ int api_show_page_hint(FH2Mod* m, const char* key, int index, uint32_t kind) { r
 int api_add_page_text(FH2Mod* m, const char* name, FH2PageTextFn get, void* user) { return pages_add_text(m, name, get, user); }
 void api_page_text_changed(FH2Mod* m, const char* name, void* page) { pages_text_changed(m, name, page); }
 int api_close_menus(FH2Mod* m) { return pages_close_menus(m); }
+int api_set_page_tile_icon(FH2Mod* m, const char* key, const char* icon) { return pages_set_tile_icon(m, key, icon); }
+int api_open_map(FH2Mod* m) { return pages_open_map(m); }
+int api_fast_travel(FH2Mod* m, const float* at) { return pages_fast_travel(m, at); }
 
 // ---- the callback scope and faults -------------------------------------------------------------------------------
 
@@ -109,6 +112,9 @@ void fill_ui_api(FH2ModApi& api) {
     api.add_page_text     = api_add_page_text;
     api.page_text_changed = api_page_text_changed;
     api.close_menus       = api_close_menus;
+    api.set_page_tile_icon = api_set_page_tile_icon;
+    api.open_map           = api_open_map;
+    api.fast_travel        = api_fast_travel;
     ui_sounds_prepare(&api);
 }
 
