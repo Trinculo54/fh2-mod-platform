@@ -1634,8 +1634,24 @@ void hud_layer_start() {
     device_sweep_start();
 }
 
+// The game asking for the layer's values while the code checks (start_thread) are still going: a player who goes
+// straight from the title into the world gets the HUD page built in those seconds, without the layer, for the whole
+// session. The game is held there (its loading screen) until the checks end, either way, or kFindWaitMs.
+constexpr DWORD kFindWaitMs = 15000;
+std::atomic<bool> g_find_waited{false};
+void wait_for_code_checks() {
+    if (g_code_ok.load(std::memory_order_acquire) || g_eng.off()) return;
+    const DWORD t0 = GetTickCount();
+    while (!g_code_ok.load(std::memory_order_acquire) && !g_eng.off() && GetTickCount() - t0 < kFindWaitMs) Sleep(10);
+    if (!g_find_waited.exchange(true))
+        hlog("the game asked for the layer before its code checks were done: held it %lu ms (%s)", static_cast<unsigned long>(GetTickCount() - t0),
+             g_code_ok.load() ? "the layer is in the page" : g_eng.off() ? "the layer is off" : "still not done; the page goes without the layer");
+}
+
 uint8_t* hud_layer_find(const wchar_t* name) {
-    if (!g_active.load() || !g_spliced || g_eng.off() || !g_code_ok.load(std::memory_order_acquire) || !name) return nullptr;
+    if (!g_active.load() || !g_spliced || g_eng.off() || !name) return nullptr;
+    wait_for_code_checks();
+    if (!g_code_ok.load(std::memory_order_acquire)) return nullptr;
     const auto it = g_names.find(name + 11);   // after "FH2Mod_Hud_"
     if (it == g_names.end()) return nullptr;
     const int i      = it->second;

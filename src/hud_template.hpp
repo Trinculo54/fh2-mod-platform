@@ -20,8 +20,8 @@ constexpr uint32_t kHudPartsKnown = 0x7Fu;           // every part bit, the feed
 constexpr uint32_t kHudPartsScreen = 0x5Fu;
 constexpr int kHudMaxLayers = 4;                     // FH2_HUD_MAX_LAYERS
 // A canvas's limits (FH2_HUD_CANVAS_ in fh2mod_hud.h).
-constexpr int kHudCanvasNumbers = 32, kHudCanvasTexts = 16, kHudCanvasSwitches = 16;
-constexpr std::size_t kHudCanvasBindings = 64;
+constexpr int kHudCanvasNumbers = 512, kHudCanvasTexts = 96, kHudCanvasSwitches = 32;
+constexpr std::size_t kHudCanvasBindings = 1024;
 
 // A mod's canvas (add_hud_canvas): its XAML as the mod gave it, and how many of each kind of value it binds.
 // Its properties are Cv<layer>On (the platform's: this canvas is the one showing), Cv<layer>N<i>, Cv<layer>T<i>
@@ -87,7 +87,7 @@ struct HudCheck {
     int dicts = 0;              // merged dictionaries read
 };
 
-constexpr std::size_t kHudMaxBindings = 640;
+constexpr std::size_t kHudMaxBindings = 4096;
 
 // The check before set_file on the two blocks (tags, keys, Styles, the root, bindings, literal texts, the
 // rings and the budget); false with the first problem.
