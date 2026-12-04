@@ -38,8 +38,9 @@
 // the stand-in says REFUSED and takes nothing, so the slots stay the game's and the packs are lost.
 // "eo-packs-late": the stand-in has set up its folder before the platform's first lookup, so the platform mounts
 // nothing and the packs are lost. "eo-packs-changed": as "eo-packs" with the changed byte of "changed-code", so the
-// platform leaves the slots to the stand-in and the packs are lost. These four run without HookMod (see
-// check_eo_packs below).
+// platform leaves the slots to the stand-in and the packs are lost. "eo-packs-slow": as "eo-packs" with GateMod,
+// whose start takes 3 s, so the game asks for its database before the platform's first write: the lookup waits for
+// that write, and the packs stay in. These five run without HookMod (see check_eo_packs below).
 #include <windows.h>
 
 #include <algorithm>
@@ -563,6 +564,24 @@ static void check_eo_packs(const std::wstring& phase, char* game) {
         CHECK(!has(log, " mounted at 0x") && !has(log, "precedence:"));
         Sleep(200);
         CHECK(outcome("lost\t"));
+    } else if (phase == L"eo-packs-slow") {
+        CHECK(wait_for_log("car packs with Extra Options: chain: Extra Options finished", 150));
+        game_functions();
+        path_on_disk("game:\\media\\audio\\fmodanthem\\durango\\PG_Test.bank");   // mounts
+        CHECK(!has(slurp(L"fh2-mods\\platform.log"), "first write is done"));    // GateMod is still starting
+        // The database is asked for before the first write: the lookup returns only after it (eo-media has none here).
+        const ULONGLONG asked = GetTickCount64();
+        CHECK(look_up("game:\\media\\Stripped\\gamedbRC.slt", &v) && v == &g_own[0]);
+        CHECK(GetTickCount64() - asked >= 500);
+        log = slurp(L"fh2-mods\\platform.log");
+        CHECK(has(log, "car packs with Extra Options: the game asked for Stripped\\gamedbRC.slt before the platform's first write was "
+                       "done, so it waits for it (two minutes at most)"));
+        CHECK(has(log, " ms; the first write is done, so it reads eo-media's database and names"));
+        CHECK(look_up("game:\\media\\zipmanifest.xml", &v) && v == g_fs.begin[0].volume);
+        Sleep(300);
+        log = slurp(L"fh2-mods\\platform.log");
+        CHECK(!has(log, "NOT in the game this session") && !has(log, "LATE") && !has(log, "FAIL"));
+        CHECK(outcome("in\t"));
     } else {
         CHECK(wait_for_log("car packs with Extra Options: chain: Extra Options finished", 150));
         log = slurp(L"fh2-mods\\platform.log");
@@ -656,7 +675,7 @@ static LONG WINAPI after_crash(EXCEPTION_POINTERS*) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 3) {
-        std::printf("usage: azimuth.exe plain|eo|eo-hidden|eo-packs|eo-packs-refused|eo-packs-late|eo-packs-changed|wine-builtin|changed-code|crash|other-game|"
+        std::printf("usage: azimuth.exe plain|eo|eo-hidden|eo-packs|eo-packs-slow|eo-packs-refused|eo-packs-late|eo-packs-changed|wine-builtin|changed-code|crash|other-game|"
                     "skip-launcher "
                     "<forza_durango_release_final.exe> [--skip-launcher]\n");
         return 2;
