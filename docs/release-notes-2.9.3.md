@@ -34,6 +34,8 @@ Everything below is added: nothing you use changes. Check `api_version >= 12` (o
 
 ### The HUD canvas (preview)
 
+A canvas can show pictures: a `local:FZMaterial`'s `ImageSource`, a texture path written out or bound to one of its texts (`{Binding T<i>}`), so the picture changes with the text.
+
 The canvas's limits are much higher: 512 numbers (`N0` to `N511`), 96 texts (`T0` to `T95`) of 256 characters each, 32 switches (`B0` to `B31`) and 1024 bindings in its XAML. The HUD page as a whole takes 4096 bindings, up from 640. The interface is still version 3. On 2.9.1 and 2.9.2 the limits were 32 numbers, 16 texts of 64 characters, 16 switches and 64 bindings, and a canvas over them is left out of the HUD page, so a mod that needs the new limits should check `api->platform_version` for 2.9.3 or later. A frame that changes many values still costs about 0.04 ms for each one told ([cost](hud-layer-preview.md)), so keep the numbers that move every frame few.
 
 ### Building against the 2.9.3 headers

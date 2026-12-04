@@ -147,7 +147,8 @@ The limits above are 2.9.3's. On 2.9.1 and 2.9.2 a canvas had 32 numbers, 16 tex
 - its tags balance, and its elements have no prefix or one the page has: `local:` (the game's own controls) or `ed:` (`ed:Arc`);
 - every `{...}` is one of your own bindings where that kind of value goes, `{StaticResource K}` or `{DynamicResource K}` with a key every page of the game has (its text styles, material presets, converters), `{x:Type ...}` or `{x:Null}`;
 - a `Style="..."` names a Style for that element's own type, and an inline Style sits in the element's own `<X.Style>`;
-- it has no `x:Name`, no `x:Key`, no resources of its own and no pictures (`Source`), and at most 1024 bindings.
+- it has no `x:Name`, no `x:Key` and no resources of its own, and at most 1024 bindings;
+- its pictures (2.9.3) are a `local:FZMaterial`'s `ImageSource`: a texture path written out (`/ForzaUI;component/Textures/...png`, the game's or yours from `set_file`), or `{Binding T<i>}`, a text holding such a path, so a picture can change as you set the text. No other `Source`.
 
 **What's known to work.** Passing the check doesn't mean the game draws it as WPF would: its XAML reader is its own. These have been seen working in the HUD page:
 
