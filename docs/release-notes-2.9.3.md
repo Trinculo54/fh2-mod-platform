@@ -8,6 +8,10 @@ A release for mod makers, made for EventLab's route creator. API 12 lets a page 
 
 - **The FORZA HUB tile can open a mod's page.** On PC, the COMMUNITY tab's FORZA HUB tile did nothing (on the Xbox it opened the Forza Hub app). A mod can now put its own page there, as it already could with ACHIEVEMENTS; EventLab is the first. The PORSCHE tab's FORZA HUB tile is left as the game has it. Without a mod that uses the tile, nothing changes.
 
+### Fixed
+
+- **The HUD layer was missing after a quick start.** If you pressed A at the title screen straight away, the game could build its HUD before the platform was ready for it: with many mods installed, the platform's hook that hands pages its values went in seconds after the game started, behind every mod's hooks, and the HUD layer's own code checks took several seconds more. The HUD was then built without the layer for the whole session, so mods that draw on it (EventLab's screens, NitroSystem's effects) showed nothing until a restart. That hook now goes in first, as the game's code becomes ready and before any mod's hooks, and a page the game builds before the platform's checks are done waits for them on its loading screen (a second or two, at most 15). The HUD layer is always there now, and so are mods' texts on pages the game builds that early.
+
 ### What to do
 
 Install as always: extract the zip into your Azimuth folder, with Azimuth closed. Every mod's zip ships the platform it was built with, so if you use several mods, extract the one with the newest platform last.

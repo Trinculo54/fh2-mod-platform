@@ -64,6 +64,9 @@ void pad_layer_start(const FH2ModApi* api);
 
 // Base of the mapped game exe, or nullptr (always, once Azimuth has started another game).
 void* find_game();
+// One function of the platform's own to run as the game's code is found ready, before any mod's wait_for_code returns
+// (hooks.cpp): hooks it makes go in ahead of the mods'. Set it before the game is mapped.
+void set_early_hooks(void (*fn)(void* game));
 constexpr uint32_t kGameSizeOfImage = 0x03A18000u;
 // Copies n bytes, false if any of them can't be read or written; dst may then hold part of the copy,
 // so don't use it. For memory that can change under the platform: the game's image while Azimuth

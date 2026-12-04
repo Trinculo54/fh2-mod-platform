@@ -1199,10 +1199,24 @@ const wchar_t* avui_string(uint8_t* name) {
     }
 }
 
+// What the HUD layer waits for (settings_properties_state): 0 not yet, 1 FindProperty hooked, -1 it never will be.
+std::atomic<int> g_props_state{0};
+std::atomic<bool> g_find_held_said{false};
+
 uint8_t* d_find_property(uint8_t* type, uint8_t* name) {
     if (uint8_t* r = o_find_property(type, name)) return r;
     const wchar_t* n = avui_string(name);
     if (!n || std::wcsncmp(n, L"FH2Mod_", 7) != 0) return nullptr;
+    // FindProperty goes in early (early_find_property), ahead of hook_game's checks: a page the game builds in those
+    // seconds (the HUD, for a player straight from the title into the world) waits for them, on its loading screen,
+    // rather than being built without the platform's values for the whole session.
+    if (g_props_state.load() == 0) {
+        const ULONGLONG t0 = GetTickCount64();
+        while (g_props_state.load() == 0 && GetTickCount64() - t0 < 15000) Sleep(10);
+        if (!g_find_held_said.exchange(true))
+            slog("the game asked for " + narrow(n) + " before the platform's checks were done: held it " + std::to_string(GetTickCount64() - t0) + " ms");
+    }
+    if (g_props_state.load() != 1) return nullptr;
     if (std::wcscmp(n, L"FH2Mod_RestartNotice") == 0) return notice_descriptor();
     if (std::wcscmp(n, L"FH2Mod_PanelText") == 0) return panel_descriptor(true);
     if (std::wcscmp(n, L"FH2Mod_PanelShown") == 0) return panel_descriptor(false);
@@ -6005,8 +6019,24 @@ FH2Hook* hook_title(FH2Mod* m) {
 }
 
 // ---- hooking up ----------------------------------------------------------------------------
-// What the HUD layer waits for (settings_properties_state): 0 not yet, 1 FindProperty hooked, -1 it never will be.
-std::atomic<int> g_props_state{0};
+
+// FindProperty, hooked on its own as the game's code is found ready, before the mods' hooks queue up (hooks.cpp's
+// set_early_hooks): with 20 mods hooking at once it went in seconds after the game started, and a player who went
+// straight from the title into the world had the HUD page built before it, without the HUD layer, for the session.
+std::atomic<bool> g_find_early{false};
+void early_find_property(void* game) {
+    if (!game || !g_api) return;
+    g_base = reinterpret_cast<uintptr_t>(game);
+    static const uint8_t kFind[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48};
+    if (!code_matches(RVA_FIND_PROPERTY, kFind, sizeof kFind)) return;   // hook_game says why
+    FH2Mod* m  = &g_owner_mod;
+    FH2Hook* h = g_api->hook_function(m, "AVUI::Type::FindProperty", reinterpret_cast<void*>(g_base + RVA_FIND_PROPERTY),
+                                      reinterpret_cast<void*>(&d_find_property), reinterpret_cast<void**>(&o_find_property));
+    if (!h) return;
+    g_find_early = true;   // made: hook_game's enable_hooks turns it on with the rest if it isn't on yet
+    slog(g_api->enable_hooks(m, h) ? "FindProperty hooked early, ahead of the mods' hooks"
+                                   : "FindProperty couldn't be turned on early; it's turned on with the rest");
+}
 
 void hook_game() {
     void* base = g_api->wait_for_code(0xFFFFFFFFu);
@@ -6034,7 +6064,8 @@ void hook_game() {
         {RVA_PAUSE_NAV_SIZE, {0xC7, 0x45, 0x40, 0x02, 0x00, 0x00, 0x00, 0xC7, 0x45, 0x48, 0x05, 0x00, 0x00, 0x00}},
     };
     for (const Check& c : checks)
-        if (!code_matches(c.rva, c.bytes.data(), c.bytes.size())) {
+        if (!(c.rva == RVA_FIND_PROPERTY && g_find_early.load()) &&   // hooked already: checked before it was
+            !code_matches(c.rva, c.bytes.data(), c.bytes.size())) {
             char b[16];
             std::snprintf(b, sizeof b, "%llX", static_cast<unsigned long long>(c.rva));
             slog(std::string("the game's code at game+") + b + " doesn't look as expected; no Mods tile");
@@ -6096,8 +6127,9 @@ void hook_game() {
 
     FH2Mod* m = &g_owner_mod;
     FH2Hook* title = g_title_page ? hook_title(m) : nullptr;
-    if (!g_api->hook_function(m, "AVUI::Type::FindProperty", reinterpret_cast<void*>(g_base + RVA_FIND_PROPERTY),
-                              reinterpret_cast<void*>(&d_find_property), reinterpret_cast<void**>(&o_find_property)) ||
+    if ((!g_find_early.load() &&
+         !g_api->hook_function(m, "AVUI::Type::FindProperty", reinterpret_cast<void*>(g_base + RVA_FIND_PROPERTY),
+                               reinterpret_cast<void*>(&d_find_property), reinterpret_cast<void**>(&o_find_property))) ||
         !g_api->hook_function(m, "PauseOptionsMenu: wire the tiles", reinterpret_cast<void*>(g_base + RVA_PAUSE_WIRE_TILES),
                               reinterpret_cast<void*>(&d_wire_tiles), reinterpret_cast<void**>(&o_wire_tiles)) ||
         !g_api->hook_function(m, "HUD options scene record", reinterpret_cast<void*>(g_base + RVA_HUD_SCENE_RECORD),
@@ -7382,7 +7414,10 @@ void settings_start(const FH2ModApi* api) {
     write_title_page();
     slog(std::to_string(n) + " row(s) from mods, " + std::to_string(g_entries.size()) + " mod(s) on the MODS tab" +
          (g_hub_files ? "" : " (not shown)"));
-    if (g_hub_files || g_settings_tile || g_title_page || hud_layer_wants_page()) std::thread(hook_game).detach();
+    if (g_hub_files || g_settings_tile || g_title_page || hud_layer_wants_page()) {
+        set_early_hooks(&early_find_property);
+        std::thread(hook_game).detach();
+    }
     hud_layer_start();
 }
 
