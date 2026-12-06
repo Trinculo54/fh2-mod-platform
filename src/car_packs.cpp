@@ -21,6 +21,11 @@
 // never write over each other's files. A pack's pack.ini lists the cars it adds; their Ids are
 // given when the database is built (its SQL says {car:<media name>} where one goes), and kept.
 //
+// A pack can bring an engine sound bank of its own, PG_<name>.bank under media\audio\fmodanthem\durango, with events of
+// its own (make_car_pack.py's engine_bank). FMOD Studio finds an event's path only in the master strings bank, so the
+// platform adds the paths in the packs' banks to the game's MasterBank.strings.bank and puts the result in the layer, or
+// with Extra Options in eo-media (write_sound_strings, 2.9.2). The other way, for a car that borrows a stock car's sound:
+//
 // A car can have an engine sound of its own (pack.ini [car]: engine_sound, engine_sound_base, engine_synth). The game
 // loads PG_<engine MediaName>.bank, but finds the bank's events only under a stock car's sound name (FMOD Studio looks
 // event paths up in the master strings bank, which holds only the stock PG_ names): an engine named anything else is
@@ -39,6 +44,7 @@
 // yet in this mode, so their cars aren't in the game database.
 #include "car_ids.hpp"
 #include "platform.hpp"
+#include "sound_strings.hpp"
 #include "text.hpp"
 #include "updates.hpp"
 
@@ -68,6 +74,7 @@ std::string g_unread_why;                     // and the reason alone (a message
 std::atomic<bool> g_merged{false};            // the layer's (or eo-media's) zipmanifest.xml is the platform's, with the packs' zips
 std::mutex g_problem_mu;
 std::map<std::string, std::string> g_problems; // pack -> why it isn't working
+std::atomic<bool> g_sound_strings{false};     // the layer's MasterBank.strings.bank is the platform's, with the packs' sound paths
 std::atomic<bool> g_lost{false};              // with Extra Options: the packs aren't in the game this session after all
 
 std::string lower(std::string s) {
@@ -700,16 +707,18 @@ fs::path eo_media() { return temp_drive() / L"fh2-platform" / L"eo-media"; }
 namespace {
 
 // eo-media is the platform's alone, and is read ahead of every other folder: anything in it but what this build writes
-// there is removed, so the game never reads a file there that another build or tool left. Its own: zipmanifest.xml, and
-// in Stripped the database (kept from one start to the next, so it's only built again when something changed), the
-// copy of the car Ids' record. The cars' names (Stripped\StringTables) go at every start and are written again.
+// there is removed, so the game never reads a file there that another build or tool left. Its own: zipmanifest.xml,
+// the merged audio\fmodanthem\durango\MasterBank.strings.bank (write_sound_strings), and in Stripped the database
+// (kept from one start to the next, so it's only built again when something changed), the copy of the car Ids' record.
+// The cars' names (Stripped\StringTables) go at every start and are written again.
 void clean_eo_media() {
-    const auto sweep = [](const fs::path& dir, std::initializer_list<const char*> files, const char* folder) {
+    const auto sweep = [](const fs::path& dir, std::initializer_list<const char*> files, std::initializer_list<const char*> folders) {
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(dir, ec)) {
             const std::string name = lower(narrow(e.path().filename().wstring()));
             std::error_code ec2;
-            if (e.is_directory(ec2) ? name == folder : std::find_if(files.begin(), files.end(), [&](const char* f) { return name == f; }) != files.end())
+            const auto& keep = e.is_directory(ec2) ? folders : files;
+            if (std::find_if(keep.begin(), keep.end(), [&](const char* f) { return name == f; }) != keep.end())
                 continue;
             fs::remove_all(e.path(), ec2);
             plog("car packs: " + std::string(ec2 ? "couldn't remove " : "removed ") + narrow(e.path().filename().wstring()) + " from " +
@@ -719,8 +728,11 @@ void clean_eo_media() {
     const fs::path dir = eo_media();
     std::error_code ec;
     fs::create_directories(dir, ec);
-    sweep(dir, {"zipmanifest.xml"}, "stripped");
-    sweep(dir / L"Stripped", {"gamedbrc.slt", "platform-car-ids.txt"}, "");
+    sweep(dir, {"zipmanifest.xml"}, {"stripped", "audio"});
+    sweep(dir / L"Stripped", {"gamedbrc.slt", "platform-car-ids.txt"}, {});
+    sweep(dir / L"audio", {}, {"fmodanthem"});
+    sweep(dir / L"audio" / L"fmodanthem", {}, {"durango"});
+    sweep(dir / L"audio" / L"fmodanthem" / L"durango", {"masterbank.strings.bank"}, {});
 }
 
 // With Extra Options, its mediaoverride, mediapc and carbin cache are mounted ahead of the pack folders, and its mods'
@@ -850,6 +862,8 @@ unsigned parse_roots(const std::string& text) {
 const std::vector<CarPack>& car_packs() { return g_packs; }
 
 bool car_packs_manifest() { return g_merged.load(); }
+
+bool car_packs_sound_strings() { return g_sound_strings.load(); }
 
 void car_packs_unavailable(const std::string& why) {
     // No pack is read, so an engine sound mod mustn't be told about any (the list from a session that read them would
@@ -985,6 +999,171 @@ std::string car_pack_problem(const std::string& pack) {
     return it == g_problems.end() ? std::string{} : it->second;
 }
 
+namespace {
+
+// The master strings bank's place under media, and the record of the copies the platform wrote (outside media, so the
+// game never reads it): "<path> TAB <crc32> TAB <size>" a line.
+const fs::path kSoundStrings = fs::path{L"audio"} / L"fmodanthem" / L"durango" / L"MasterBank.strings.bank";
+fs::path sound_strings_record() { return temp_drive() / L"fh2-platform" / L"sound-strings.txt"; }
+
+std::string sound_strings_line(const fs::path& out, const std::string& data) {
+    char crc[9];
+    std::snprintf(crc, sizeof crc, "%08x", crc32(data));
+    return lower(narrow(out.wstring())) + "\t" + crc + "\t" + std::to_string(data.size());
+}
+
+// The bank at `out` is one this platform wrote (and nobody has changed since).
+bool own_sound_strings(const fs::path& out) {
+    std::error_code ec;
+    if (!fs::is_regular_file(out, ec)) return false;
+    const std::string line = sound_strings_line(out, read_all(out));
+    std::istringstream record{read_all(sound_strings_record())};
+    for (std::string l; std::getline(record, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (l == line) return true;
+    }
+    return false;
+}
+
+void remove_sound_strings(const fs::path& out, const std::string& why) {
+    std::error_code ec;
+    if (!fs::exists(out, ec)) return;
+    if (!own_sound_strings(out)) {
+        plog("car packs: left " + temp_drive_spelling(out.parent_path()) + "MasterBank.strings.bank as it is: the platform didn't write it");
+        return;
+    }
+    if (fs::remove(out, ec)) plog("car packs: " + why + "; removed the merged MasterBank.strings.bank");
+}
+
+// A bank's own string table, read without its samples: only the chunks of lists (where FMOD Studio keeps the table) are
+// read, so a bank of many megabytes costs a few kilobytes.
+bool bank_strings(const fs::path& bank, sound_strings::Table& t) {
+    std::ifstream in{bank, std::ios::binary};
+    char head[12];
+    if (!in.read(head, 12) || std::memcmp(head, "RIFF", 4) != 0) return false;
+    std::string riff(head, 12);
+    for (char h[8]; in.read(h, 8);) {
+        uint32_t size = 0;
+        std::memcpy(&size, h + 4, 4);
+        const std::streamoff padded = std::streamoff{size} + (size & 1);
+        if (std::memcmp(h, "LIST", 4) != 0) {
+            in.seekg(padded, std::ios::cur);
+            continue;
+        }
+        if (size > (64u << 20)) return false;
+        std::string list(h, 8);
+        list.resize(8 + static_cast<std::size_t>(padded));
+        if (!in.read(list.data() + 8, padded)) return false;
+        riff += list;
+    }
+    const uint32_t riff_size = static_cast<uint32_t>(riff.size() - 8);
+    std::memcpy(riff.data() + 4, &riff_size, 4);
+    std::size_t at = 0, size = 0;
+    return sound_strings::find_stdt(riff, at, size) && sound_strings::parse(riff.substr(at, size), t);
+}
+
+// A pack's engine sound under a name of its own (make_car_pack.py's engine_bank: PG_<name>.bank with its own events,
+// <name> no stock car's) is loaded, but FMOD Studio finds an event's path only in the master strings bank, never in the
+// string table of the bank that has the event: on its own the car is silent (a pack's BMW M4 GT3, 6 Dec 2026). So the
+// paths in the packs' banks are added to the game's MasterBank.strings.bank, and the result goes in `root`, ahead of
+// the game's. It's built on the one the game would read otherwise (mediaoverride's, mediapc's or media's), laid out as
+// FMOD's own tool lays it out (sound_strings.hpp), and written only when it changes. A bank at a stock car's name,
+// with the stock car's own events, adds nothing: the game's table has them already.
+void write_sound_strings(const fs::path& root, bool eo) {
+    const fs::path out = root / kSoundStrings;
+    std::error_code ec;
+    struct Bank {
+        const CarPack* pack;
+        fs::path path;
+        std::string shown;   // PG_x.bank
+    };
+    std::vector<Bank> banks;
+    for (const auto& pack : g_packs) {
+        if (pack.left_out) continue;
+        for (const auto& [key, rel] : files_under(pack.media))
+            if (key.rfind("audio\\fmodanthem\\durango\\pg_", 0) == 0 && key.size() > 5 && key.compare(key.size() - 5, 5, ".bank") == 0)
+                banks.push_back({&pack, pack.media / rel, narrow(rel.filename().wstring())});
+    }
+    if (banks.empty()) return remove_sound_strings(out, "no pack has a sound bank");
+    if (eo)
+        for (const EoMod& m : eo_mods())
+            if (fs::is_regular_file(m.media / kSoundStrings, ec)) {
+                plog("car packs: Extra Options' mod " + m.name + " has a MasterBank.strings.bank of its own, which the packs' merged one "
+                     "would hide; the packs' own engine sounds aren't added, so cars with one are silent");
+                for (const Bank& b : banks) note_car_pack_problem(b.pack->name, later("Its {0} can't be heard: Extra Options' mod {1} has a sound "
+                                                                                     "list of its own.", {b.shown, m.name}));
+                return remove_sound_strings(out, "an Extra Options mod has its own");
+            }
+    fs::path base;
+    for (const char* dir : {"mediaoverride", "mediapc", "media"})
+        if (fs::is_regular_file(game_mount() / dir / kSoundStrings, ec)) {
+            base = game_mount() / dir / kSoundStrings;
+            break;
+        }
+    const std::string master = base.empty() ? std::string{} : read_all(base);
+    sound_strings::Table table;
+    std::size_t at = 0, size = 0;
+    if (!sound_strings::find_stdt(master, at, size) || !sound_strings::parse(master.substr(at, size), table)) {
+        plog("car packs: couldn't read the game's MasterBank.strings.bank" + (base.empty() ? std::string{} : " (" + narrow(base.wstring()) + ")") +
+             "; the packs' own engine sounds aren't added");
+        return remove_sound_strings(out, "the game's couldn't be read");
+    }
+    std::size_t added = 0;
+    for (const Bank& b : banks) {
+        sound_strings::Table own;
+        if (!bank_strings(b.path, own)) continue;   // a stock bank (no table of its own), or one FMOD reads as it is
+        std::size_t mine = 0, clashes = 0;
+        for (const auto& [guid, path] : sound_strings::paths(own))
+            switch (sound_strings::add(table, path, guid)) {
+            case sound_strings::Added::added: ++mine; break;
+            case sound_strings::Added::there: break;
+            case sound_strings::Added::path_taken:
+                if (!clashes++) plog("car packs: " + b.pack->name + ": " + b.shown + "'s " + path + " is the game's (or another pack's) "
+                                     "with another GUID; the game's is used");
+                break;
+            case sound_strings::Added::guid_taken:
+                if (!clashes++) plog("car packs: " + b.pack->name + ": " + b.shown + "'s " + path + " has a GUID the game (or another "
+                                     "pack) uses for another path; left out");
+                break;
+            }
+        if (clashes) note_car_pack_problem(b.pack->name, later("Its {0} may not be heard: its sounds clash with the game's or another pack's.", {b.shown}));
+        if (mine) plog("car packs: " + b.pack->name + ": " + b.shown + ": " + std::to_string(mine) + " sound path(s) added" +
+                       (clashes ? ", " + std::to_string(clashes) + " clashing" : std::string{}));
+        added += mine;
+    }
+    if (!added) return remove_sound_strings(out, "no pack's sound bank has paths the game lacks");
+    const std::string merged = sound_strings::replace_stdt(master, sound_strings::write(table));
+    if (merged.empty()) {
+        plog("car packs: " + narrow(base.wstring()) + " isn't laid out as a master strings bank; the packs' own engine sounds aren't added");
+        return remove_sound_strings(out, "the game's couldn't be added to");
+    }
+    const std::string where = temp_drive_spelling(out.parent_path()) + "MasterBank.strings.bank";
+    if (fs::exists(out, ec) && !own_sound_strings(out))
+        plog("car packs: " + where + " was there and isn't one the platform wrote; it's replaced");
+    if (!eo) g_sound_strings = true;   // set_file leaves it be from now on (a mod's would be written over it)
+    if (read_all(out) == merged) {
+        plog("car packs: " + where + " unchanged (" + std::to_string(added) + " pack sound path(s))");
+        return;
+    }
+    if (!write_all(out, merged)) {
+        plog("car packs: couldn't write " + narrow(out.wstring()) + " (error " + std::to_string(GetLastError()) + ")");
+        return;
+    }
+    // The record keeps the other folder's line (eo-media or the layer, whichever this session didn't use).
+    std::string record = sound_strings_line(out, merged) + "\r\n";
+    std::istringstream old{read_all(sound_strings_record())};
+    const std::string me = lower(narrow(out.wstring())) + "\t";
+    for (std::string l; std::getline(old, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (!l.empty() && l.rfind(me, 0) != 0) record += l + "\r\n";
+    }
+    write_all(sound_strings_record(), record);
+    plog("car packs: wrote " + where + " from " + narrow(base.wstring()) + " with " + std::to_string(added) +
+         " pack sound path(s) added");
+}
+
+} // namespace
+
 void prepare_car_packs() {
     std::error_code ec;
     const bool eo = eo_packs();   // else this folder's own layer
@@ -1024,6 +1203,7 @@ void prepare_car_packs() {
         pack.sql = read_sql(pack);
     }
     write_manifest(eo ? eo_media() : instance_media());
+    write_sound_strings(eo ? eo_media() : instance_media(), eo);
     write_engine_synths();
 }
 

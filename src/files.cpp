@@ -238,6 +238,12 @@ int set_file(FH2Mod* mod, const char* media_path, const void* data, std::size_t 
                                 "is read ahead of mediaoverride's. A zip of a mod's own can be added the same way, as a car pack");
         return 0;
     }
+    // The same for the master strings bank, when the packs' own engine sounds are added to it (car_packs.cpp).
+    if (key == L"audio\\fmodanthem\\durango\\masterbank.strings.bank" && current_root() == kRootLayer && car_packs_sound_strings()) {
+        log_line(mod->name, "set_file: " + shown(rel) + " isn't replaced: this session the platform writes it to this Azimuth "
+                                "folder's own layer, with the sound paths of the car packs' own engine sounds (fh2-cars) added");
+        return 0;
+    }
     std::scoped_lock lk{g_files_mu};
     if (stopped_online(mod)) {   // checked under the lock: go_online sets it before it clears the mod's files
         log_line(mod->name, "set_file: " + shown(rel) + " isn't replaced: this mod was stopped for online play (FH2MP went "

@@ -121,6 +121,18 @@ With `Thumbnail` set to `game:\Media\Stripped\RC1\Thumbnail_<car>.png`, the game
 
 Any file under the pack's `media` is read where the game would read the same path, as with `mediaoverride`: `media\X\path\file` stands for `media\X.zip`'s `path\file`. Where two packs have the same file, the first pack by folder name wins, for zips and their manifest lines too.
 
+### An engine sound of its own
+
+A pack can bring a sound bank of its own for a car's engine: `media\audio\fmodanthem\durango\PG_<name>.bank`, with `<name>` as the car's `Data_Engine.MediaName`. The game loads the bank by that name, but it finds a sound's events only by the paths in its master list, `MasterBank.strings.bank`, never in the bank's own list. So from 2.9.2 the platform reads the string table (the `STDT` chunk) of every `PG_*.bank` a pack has, adds its paths to a copy of the game's `MasterBank.strings.bank`, and puts the copy where the game reads it first: the folder's own layer, or `eo-media` with Extra Options. The game's own file isn't touched, and the copy goes when no pack needs it.
+
+What the bank needs:
+
+- **A string table of its own** with its event paths, such as `event:/Master/PG_Cars/PG_<name>/PG_<name>_Engine`, each with the event's GUID. The game's own car banks have an empty one.
+- **GUIDs of its own.** A path the game already has with another GUID, or a GUID it has under another path, is left out, and `platform.log` and the pack's row on the MODS tab say so.
+- **FMOD Studio 1.x**, as the game's banks are.
+
+`platform.log` says how many paths each bank added ("car packs: <pack>: PG_<name>.bank: 4 sound path(s) added"). A bank at a stock car's name with that car's own events adds nothing and simply replaces the game's. With Extra Options, a mod of Extra Options' with a `MasterBank.strings.bank` of its own stops this: the packs' sounds aren't added that session, and the log says which mod.
+
 ## How it works
 
 At each start, before the game runs, the platform links each pack's `media` folder into `data\titles\1A96545B\tmp\fh2-platform\packs\<pack>` (hard links, so no space is used; copies when the pack is on another drive), writes the merged `zipmanifest.xml` into its layer, and builds the database with the packs' and the mods' statements. A car zip with a `part-ids.txt` is a copy there, with the car's Ids set in its carbin; it's copied again only when the pack's zip changes. When the game first looks up a file, it mounts its layer and then each pack's folder ahead of `mediaoverride`. The game reads only through Azimuth's drives, so that's where its folders have to be ([game-notes.md](game-notes.md#azimuths-drives-and-this-folders-layer)).
