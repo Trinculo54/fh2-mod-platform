@@ -7,6 +7,7 @@ A fix release on top of 2.9.1, for players with car packs and Extra Options, and
 ### Fixed
 
 - **Free roam no longer stutters with car packs installed.** With Extra Options loaded, every car pack in `fh2-cars` is a folder of its own that the game looks in. Each time a Drivatar's car loaded in free roam, the game asked every one of those folders whether each of the car's files was there, and every question went to the disk: about 4,000 of them in a single frame with four packs, a stutter of 50 to 200 ms every few seconds. Each pack now makes a list of its files when the game starts and answers "not here" from it, so only the files a pack really has are looked for on the disk. In a test with four packs, the share of seconds with a frame over 40 ms went from about one in ten to one in two hundred and fifty, and the pack cars load as before.
+- **Car packs are no longer lost when a mod is slow to start.** With Extra Options, the packs' cars are in a database the platform writes once every mod has started. A mod with a slow start, or packs whose files had just changed, could let the game ask for its database first, and the packs were then missing for that session ("The game asked for its database before the car packs' was ready" in `fh2-mods\platform.log`). The game now waits for the platform's database, for up to two minutes, and the log says how long it waited.
 
 ### New
 
