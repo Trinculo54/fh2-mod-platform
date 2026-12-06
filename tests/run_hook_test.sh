@@ -10,7 +10,7 @@ b=$root/build-test
 exe=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 other=
 [ -n "${2:-}" ] && other=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-phases="plain eo eo-hidden eo-packs eo-packs-refused eo-packs-late eo-packs-changed wine-builtin changed-code crash"
+phases="plain eo eo-hidden eo-packs eo-packs-slow eo-packs-refused eo-packs-late eo-packs-changed wine-builtin changed-code crash"
 [ -n "$other" ] && phases="$phases other-game skip-launcher"
 status=0
 for phase in $phases; do
@@ -19,7 +19,13 @@ for phase in $phases; do
     cp "$b/hook_test.exe" "$dir/azimuth.exe"
     cp "$b/d3dcompiler_47.dll" "$dir/"
     # The car packs with Extra Options phases have no mods: only what the platform does to the game's file lookup.
-    case $phase in eo-packs*) ;; *) cp "$b/HookMod.dll" "$b/Legacy.dll" "$dir/fh2-mods/" ;; esac
+    # eo-packs-slow has GateMod, whose start takes 3 s, so the platform's first write comes after the game's first
+    # lookup of its database.
+    case $phase in
+    eo-packs-slow) cp "$b/GateMod.dll" "$dir/fh2-mods/" ;;
+    eo-packs*) ;;
+    *) cp "$b/HookMod.dll" "$b/Legacy.dll" "$dir/fh2-mods/" ;;
+    esac
     ln -s "$exe" "$dir/FH2/Mount/forza_durango_release_final.exe"
     mapped=$exe
     args=()
@@ -60,7 +66,7 @@ for phase in $phases; do
         touch -d '1 hour ago' "$dir/FH2_ExtraOptions.log"
     fi
     echo "==== $phase"
-    (cd "$dir" && WINEDLLOVERRIDES="$overrides" wine azimuth.exe "$phase" "$(winepath -w "$mapped" 2>/dev/null)" "${args[@]}") || status=1
+    (cd "$dir" && GATEMOD_INIT_MS=3000 WINEDLLOVERRIDES="$overrides" wine azimuth.exe "$phase" "$(winepath -w "$mapped" 2>/dev/null)" "${args[@]}") || status=1
     rm -rf "$dir"
 done
 exit $status

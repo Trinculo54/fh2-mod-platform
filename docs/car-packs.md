@@ -31,6 +31,7 @@ What's different:
 - **Where the files are.** The packs' database, their cars' names and the merged `zipmanifest.xml` are in `data\titles\1A96545B\tmp\fh2-platform\eo-media`, which only the platform writes to. Everything else the platform writes (mods' text and files, the MODS tab) goes to `mediaoverride`, as it always has with Extra Options. `mediaoverride`'s database gets mods' changes only, so other Azimuth folders on the same game folder don't see this folder's packs.
 - **It needs Extra Options to be working.** Extra Options 0.6.0 is the version tested. Its `FH2_ExtraOptions.ini` has to be there with `[Global] Enabled` not 0, and either `EnableMediaOverrides=1` or a mod of its own turned on, since otherwise it adds no folders at all.
 - **Everything is checked, every start.** That Extra Options took the file lookup, that the packs' folders went in before it set up its own, that they are ahead of its folders, and that the game read its list of zips and its database from the platform's folder. `platform.log` has a line for each, all starting "car packs with Extra Options:". If any check fails, the packs are switched off for that session and the game reads what it would without them, so it never plays with half of a pack. The title screen and the packs' rows on the MODS tab say why, and `fh2-mods\platform-eo-packs.txt` has the outcome ("in" or "lost").
+- **The game waits for the packs' database.** The platform writes the packs' database and car names once every mod has started. If the game asks for either before that (a mod with a slow start, or packs whose zips changed), that question waits until they're written, two minutes at most, so the start takes a little longer and the packs are in. `platform.log` says "the game waited ... ms". Only after two minutes does the game go on without the packs.
 - **A file in two places leaves the pack out.** If one of a pack's files (a car's zip, say) is also in `mediaoverride`, `mediapc` or one of Extra Options' own mods, that pack is left out for the session, with the file named in the log and on its row. Install a car as a pack or as an Extra Options mod, not both. An Extra Options mod with a `zipmanifest.xml` of its own leaves every pack out.
 - **Extra Options' own car mods keep their Ids.** A new pack car is never given an Id that a turned-on Extra Options mod's `database.json` inserts into `Data_Car`. If such a mod arrives later with the Id a pack car already has, the pack car keeps it and Extra Options moves or refuses its own (its log says which); only a mod that shares rows by Id (`id_conflicts: last_wins`) leaves the pack out, as the car's row would become the mod's.
 - **FH2MP.** Started from the FH2MP launcher (online play), the packs are off for that session: online, the game has to read the server's database, which FH2MP puts in `mediaoverride`. Started normally, they're read. If FH2MP asks to go online while a game with the packs is running, it's told to have you start from its launcher instead.
@@ -120,6 +121,18 @@ With `Thumbnail` set to `game:\Media\Stripped\RC1\Thumbnail_<car>.png`, the game
 ### Other files
 
 Any file under the pack's `media` is read where the game would read the same path, as with `mediaoverride`: `media\X\path\file` stands for `media\X.zip`'s `path\file`. Where two packs have the same file, the first pack by folder name wins, for zips and their manifest lines too.
+
+### An engine sound of its own
+
+A pack can bring a sound bank of its own for a car's engine: `media\audio\fmodanthem\durango\PG_<name>.bank`, with `<name>` as the car's `Data_Engine.MediaName`. The game loads the bank by that name, but it finds a sound's events only by the paths in its master list, `MasterBank.strings.bank`, never in the bank's own list. So from 2.9.2 the platform reads the string table (the `STDT` chunk) of every `PG_*.bank` a pack has, adds its paths to a copy of the game's `MasterBank.strings.bank`, and puts the copy where the game reads it first: the folder's own layer, or `eo-media` with Extra Options. The game's own file isn't touched, and the copy goes when no pack needs it.
+
+What the bank needs:
+
+- **A string table of its own** with its event paths, such as `event:/Master/PG_Cars/PG_<name>/PG_<name>_Engine`, each with the event's GUID. The game's own car banks have an empty one.
+- **GUIDs of its own.** A path the game already has with another GUID, or a GUID it has under another path, is left out, and `platform.log` and the pack's row on the MODS tab say so.
+- **FMOD Studio 1.x**, as the game's banks are.
+
+`platform.log` says how many paths each bank added ("car packs: <pack>: PG_<name>.bank: 4 sound path(s) added"). A bank at a stock car's name with that car's own events adds nothing and simply replaces the game's. With Extra Options, a mod of Extra Options' with a `MasterBank.strings.bank` of its own stops this: the packs' sounds aren't added that session, and the log says which mod.
 
 ## How it works
 

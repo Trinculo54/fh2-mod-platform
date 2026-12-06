@@ -188,6 +188,12 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_include_directories(pack_index_test PRIVATE src)
         target_compile_options(pack_index_test PRIVATE ${_warn})
         target_link_options(pack_index_test PRIVATE -static)
+        # The master strings bank's table, read, added to and written as FMOD's tool lays it out (src/sound_strings.hpp):
+        # run sound_strings_test.exe, with the game's MasterBank.strings.bank (and banks to add) to test on the real one too.
+        add_executable(sound_strings_test tests/sound_strings_test.cpp)
+        target_include_directories(sound_strings_test PRIVATE src)
+        target_compile_options(sound_strings_test PRIVATE ${_warn})
+        target_link_options(sound_strings_test PRIVATE -static)
         # The HUD layer preview: its template and state on their own (tests/run_hud_layer_test.sh), and the
         # mod the platform test's "hud" phase loads.
         add_executable(hud_layer_test tests/hud_layer_test.cpp src/hud_state.cpp src/hud_template.cpp src/strings.cpp)

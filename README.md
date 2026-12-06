@@ -8,7 +8,7 @@ Mods currently built on it are [Achievements](https://github.com/Trinculo54/fh2-
 
 ## What's new in 2.9.2
 
-A fix release for car packs. With Extra Options and car packs installed, free roam stuttered every few seconds: each time a Drivatar's car loaded, the game checked every car pack's folder on disk for each of the car's files, thousands of checks in one frame. Each pack now knows its own files and answers for the ones it hasn't got without the disk, and the stutters are gone (from about one second in ten with a long frame to one in two hundred and fifty, in a test with four packs). Nothing changes for mods or for installs without car packs. [docs/release-notes-2.9.2.md](docs/release-notes-2.9.2.md) has the details.
+A fix release for car packs. With Extra Options and car packs installed, free roam stuttered every few seconds: each time a Drivatar's car loaded, the game checked every car pack's folder on disk for each of the car's files, thousands of checks in one frame. Each pack now knows its own files and answers for the ones it hasn't got without the disk, and the stutters are gone (from about one second in ten with a long frame to one in two hundred and fifty, in a test with four packs). A car pack can also bring an engine sound bank of its own now: the platform adds its sound names to the game's list, so the car is heard. Nothing changes for mods or for installs without car packs. [docs/release-notes-2.9.2.md](docs/release-notes-2.9.2.md) has the details.
 
 ## What's new in 2.9.1
 

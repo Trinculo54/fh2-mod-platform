@@ -468,18 +468,54 @@ void lose_now(const std::string& why) {
 
 bool ends_with(const char* text, std::size_t n, const char* end);
 
+// The game asked for eo-media's database or car names before the platform's first write was done. With FH2 the only
+// title set up, the mods load as Azimuth starts and nothing holds the game for them (the title gate holds it only
+// when it delayed them for the launcher's pick), so the game can get here first when the first write is slow (the
+// packs' zips rewritten after they changed, say). The lookup waits for that write, as the gate holds Azimuth: up to
+// two minutes from the first lookup that waited, on whatever thread. False if that ran out; true once the write is
+// done, or the packs were lost meanwhile (overlay_exists looks again).
+bool wait_for_first_write(const char* text, std::size_t n) {
+    static std::atomic<ULONGLONG> started{0};
+    const ULONGLONG now = GetTickCount64();
+    ULONGLONG t0        = 0;
+    const bool first    = started.compare_exchange_strong(t0, now);
+    if (first) {
+        t0 = now;
+        plog("car packs with Extra Options: the game asked for " + std::string(text, n) +
+             " before the platform's first write was done, so it waits for it (two minutes at most)");
+    }
+    while (!g_overlay_ready.load(std::memory_order_acquire) && !g_overlay_hidden.load(std::memory_order_acquire)) {
+        if (GetTickCount64() - t0 >= 120000) {
+            if (first)
+                plog("car packs with Extra Options: the platform's first write still wasn't done after two minutes; the "
+                     "game goes on without the packs");
+            return false;
+        }
+        Sleep(5);
+    }
+    if (first)
+        plog("car packs with Extra Options: the game waited " + std::to_string(GetTickCount64() - t0) + " ms; " +
+             (g_overlay_hidden.load() ? "the packs were lost meanwhile, so it reads the database and names it would without them"
+                                      : "the first write is done, so it reads eo-media's database and names"));
+    return true;
+}
+
 // eo-media's own "does a file exist": no for everything once the packs are lost, so the game reads what it would
-// without them. Answering is all it does; nothing here waits. Its database and its cars' names are last session's
-// (or not there yet) until the platform's first write is done, which is normally seconds before the game is mapped.
-// If the game asks for either before that, it isn't told to wait: the packs are lost for the session, and it reads the
-// database and names it would without them, which go together.
+// without them. Its database and its cars' names are last session's (or not there yet) until the platform's first
+// write is done, which is normally seconds before the game is mapped. If the game asks for either before that, the
+// lookup waits for it (wait_for_first_write); only if it isn't done in time are the packs lost for the session, and
+// the game reads the database and names it would without them, which go together. The loader's own thread, which
+// makes that write, never waits for it.
 uint8_t overlay_exists(void* volume, const GameString* path) {
     if (g_overlay_hidden.load(std::memory_order_acquire)) return 0;
     if (!g_overlay_ready.load(std::memory_order_acquire)) {
         const char* text = path->capacity < 16 ? reinterpret_cast<const char*>(path) : path->data;
         if (ends_with(text, path->length, "gamedbrc.slt") || ends_with(text, path->length, "data_car.str")) {
-            lose_later(later("The game asked for its database before the car packs' was ready."));
-            return 0;
+            if (in_mod_init() || !wait_for_first_write(text, path->length)) {
+                lose_later(later("The game asked for its database before the car packs' was ready."));
+                return 0;
+            }
+            if (g_overlay_hidden.load(std::memory_order_acquire)) return 0;
         }
     }
     return folder_exists(volume, path);
