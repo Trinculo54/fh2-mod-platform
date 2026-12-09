@@ -62,7 +62,7 @@ set_source_files_properties(${_sqlite_src} PROPERTIES
     COMPILE_DEFINITIONS "SQLITE_OMIT_LOAD_EXTENSION;SQLITE_DEFAULT_MEMSTATUS=0")
 
 add_library(fh2mod_platform SHARED src/platform.cpp src/strings.cpp src/updates.cpp src/files.cpp
-            src/database.cpp src/car_ids.cpp src/media_overrides.cpp src/car_packs.cpp src/titles.cpp src/session.cpp src/hotkeys.cpp src/commands.cpp src/crash.cpp src/hooks.cpp src/settings.cpp src/pad_layer.cpp src/xml_text.cpp src/lang.cpp src/text.cpp src/l10n.cpp src/ui_templates.cpp src/ui_rules.cpp src/ui_sounds.cpp src/popup_queue.cpp src/popups.cpp src/seen.cpp src/wine.cpp src/xaml_safety.cpp src/page_guard.cpp src/ui_player.cpp src/db_guards.cpp src/db_guard_rules.cpp src/version.rc ${_minhook_src} ${_sqlite_src})
+            src/database.cpp src/car_ids.cpp src/media_overrides.cpp src/car_packs.cpp src/titles.cpp src/session.cpp src/hotkeys.cpp src/commands.cpp src/crash.cpp src/hooks.cpp src/settings.cpp src/pad_layer.cpp src/xml_text.cpp src/lang.cpp src/text.cpp src/l10n.cpp src/ui_templates.cpp src/ui_rules.cpp src/ui_sounds.cpp src/popup_queue.cpp src/popups.cpp src/seen.cpp src/wine.cpp src/xaml_safety.cpp src/page_guard.cpp src/ui_player.cpp src/db_guards.cpp src/db_guard_rules.cpp src/spacers.cpp src/spacer_rules.cpp src/car_buckets.cpp src/car_bucket_rules.cpp src/version.rc ${_minhook_src} ${_sqlite_src})
 target_include_directories(fh2mod_platform PRIVATE third_party/minhook/include ${_minhook} third_party/sqlite)
 if(NOT MSVC)
     # InterlockedCompareExchange128, for rewriting call sites atomically.
@@ -194,6 +194,12 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_include_directories(sound_strings_test PRIVATE src)
         target_compile_options(sound_strings_test PRIVATE ${_warn})
         target_link_options(sound_strings_test PRIVATE -static)
+        # The car packs' garage cameras, read and added to the game's list (src/garage_cameras.hpp): run
+        # garage_cameras_test.exe, with the game's ThumbnailCamSettings.xml to test on the real one too.
+        add_executable(garage_cameras_test tests/garage_cameras_test.cpp)
+        target_include_directories(garage_cameras_test PRIVATE src)
+        target_compile_options(garage_cameras_test PRIVATE ${_warn})
+        target_link_options(garage_cameras_test PRIVATE -static)
         # The HUD layer preview: its template and state on their own (tests/run_hud_layer_test.sh), and the
         # mod the platform test's "hud" phase loads.
         add_executable(hud_layer_test tests/hud_layer_test.cpp src/hud_state.cpp src/hud_template.cpp src/strings.cpp)
@@ -249,6 +255,18 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_include_directories(db_guards_test PRIVATE src third_party/sqlite)
         target_compile_options(db_guards_test PRIVATE ${_warn})
         target_link_options(db_guards_test PRIVATE -static)
+        # The wheel spacers' rules (src/spacer_rules.cpp), with no game: run spacers_test.exe <a copy of the game's
+        # gamedbRC.slt>; given the game's exe too, it also checks their code against it.
+        add_executable(spacers_test tests/spacers_test.cpp src/spacer_rules.cpp ${_sqlite_src})
+        target_include_directories(spacers_test PRIVATE src third_party/sqlite)
+        target_compile_options(spacers_test PRIVATE ${_warn})
+        target_link_options(spacers_test PRIVATE -static)
+        # The Modded category's rules (src/car_bucket_rules.cpp), on a copy of the game's database: run
+        # car_buckets_test.exe <gamedbRC.slt> [forza_durango_release_final.exe]; given the exe, it also checks their code.
+        add_executable(car_buckets_test tests/car_buckets_test.cpp src/car_bucket_rules.cpp src/db_guard_rules.cpp ${_sqlite_src})
+        target_include_directories(car_buckets_test PRIVATE src third_party/sqlite)
+        target_compile_options(car_buckets_test PRIVATE ${_warn})
+        target_link_options(car_buckets_test PRIVATE -static)
         # What's different under Wine and Proton (src/wine.cpp), on its own: run wine_test.exe.
         add_executable(wine_test tests/wine_test.cpp src/wine.cpp)
         target_include_directories(wine_test PRIVATE src)

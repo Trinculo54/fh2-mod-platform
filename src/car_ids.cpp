@@ -1,6 +1,7 @@
 // The Ids car packs' cars are given: what's taken in the database being built on and by the SQL that
 // runs with the packs', and the lowest free Id for a new car (car_ids.hpp says how).
 #include "car_ids.hpp"
+#include "spacers.hpp"
 #include "text.hpp"
 
 #include "sqlite3.h"
@@ -120,6 +121,7 @@ std::vector<Outcome> plan(sqlite3* base, const std::string& shown, const std::ve
             copied = sqlite3_backup_step(b, -1) == SQLITE_DONE;
             copied = sqlite3_backup_finish(b) == SQLITE_OK && copied;
         }
+        if (copied) sqlite3_exec(db, kSpacerTablesSql, nullptr, nullptr, nullptr);   // as the real copy has them (database.cpp)
     }
     std::set<std::string> names; // lower-case media names
     std::map<int64_t, Owner> by_id, by_block; // a car's own Id, and <Id> * 1000 + n: who has it
