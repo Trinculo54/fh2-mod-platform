@@ -651,7 +651,7 @@ static void check_eo_packs(const std::wstring& phase, char* game) {
     }
     log = slurp(L"fh2-mods\\platform.log");
     std::printf("---- platform.log\n%s----\n", log.c_str());
-    CHECK(has(log, "FH2 Mod Platform 2.9.3 (API 12)"));
+    CHECK(has(log, "FH2 Mod Platform 2.9.4 (API 12)"));
     CHECK(has(log, "media overrides: Extra Options is here, so mediaoverride is left to it"));
     std::printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
     std::fflush(stdout);
@@ -762,7 +762,7 @@ static void check_spacers(char* game) {
         Sleep(100);
     }
     std::printf("---- platform.log\n%s----\n", log.c_str());
-    CHECK(has(log, "FH2 Mod Platform 2.9.2 (API 11)"));
+    CHECK(has(log, "FH2 Mod Platform 2.9.4 (API 12)"));
     CHECK(has(log, "[Wheel spacers] on: 1 car(s) have wheel spacers as parts under Tires & Rims (Front Track Width, Rear Track "
                    "Width), from car packs"));
     CHECK(has(log, "[Wheel spacers] hooked function game+0x3CDC0") && has(log, "[Wheel spacers] hooked instruction game+0x10567FB") &&
@@ -934,7 +934,7 @@ int wmain(int argc, wchar_t** argv) {
     Sleep(200);
     log = slurp(L"fh2-mods\\platform.log");
     std::printf("---- platform.log\n%s----\n", log.c_str());
-    CHECK(has(log, "FH2 Mod Platform 2.9.3 (API 12)"));
+    CHECK(has(log, "FH2 Mod Platform 2.9.4 (API 12)"));
     if (other_game) {
         Sleep(500); // whatever the platform would still do once the game is up
         log = slurp(L"fh2-mods\\platform.log");
