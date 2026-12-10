@@ -637,7 +637,7 @@ static void t1_template(const fs::path& out) {
         std::map<std::string, int> t = tally(res + layer, &total);
         check(static_cast<int>(c.bindings) == want_b && total == want_b, "T1 %s: %zu bindings by the check, %d in the markup (want %d)", name.c_str(),
               c.bindings, total, want_b);
-        check(c.bindings <= kHudMaxBindings, "T1 %s: %zu bindings, at most 640", name.c_str(), c.bindings);
+        check(c.bindings <= kHudMaxBindings, "T1 %s: %zu bindings, at most %zu", name.c_str(), c.bindings, kHudMaxBindings);
         // the tally, section by section, so a difference can be traced
         for (int s = 0; s < 9; ++s) {
             const int want = (parts & static_cast<uint32_t>(section_bits[s])) ? sections.at(section_part[s]) : 0;
@@ -2339,6 +2339,21 @@ static void t12_canvas() {
         check(hud_splice(arc_page, parts, hud_build_props(parts, arc), ui, c, why, arc, &cw) && cw[0].empty() && count_of(arc_page, kEd) == 1,
               "T12 a canvas with an ed:Arc gets xmlns:ed in the page");
 
+        // (2.9.3) pictures: a local:FZMaterial's ImageSource bound to a text (a texture path the mod sets), or one of the
+        // game's texture folders' paths written out
+        std::string pic_page = mini;
+        const std::vector<HudCanvas> pic = {canvas(0,
+                                                   "<Grid><local:FZMaterial" + rt + " Width=\"64\" Height=\"64\" ImageSource=\"{Binding T0}\" />"
+                                                   "<local:FZMaterial" + rt +
+                                                       " Width=\"64\" Height=\"64\" ImageSource=\"/ForzaUI;component/Textures/Anthem/Icons/Trophy_Icon_Medium.png\" />"
+                                                   "</Grid>",
+                                                   0, 1, 0)};
+        check(hud_splice(pic_page, parts, hud_build_props(parts, pic), ui, c, why, pic, &cw) && cw[0].empty() &&
+                  has(pic_page, "ImageSource=\"{Binding FH2Mod_Hud_Cv0T0}\"") &&
+                  has(pic_page, "ImageSource=\"/ForzaUI;component/Textures/Anthem/Icons/Trophy_Icon_Medium.png\""),
+              "T12 a canvas's pictures: an FZMaterial's ImageSource bound to a text, or a game texture's path%s%s", cw.empty() || cw[0].empty() ? "" : ": ",
+              cw.empty() ? "" : cw[0].c_str());
+
         // what the check keeps out: the canvas is left out, with why, and the rest of the layer goes in
         const auto refused = [&](const char* what, const std::string& xaml, const std::string& want, int n = 2, int t = 1, int b = 1) {
             const std::vector<HudCanvas> bad = {canvas(0, xaml, n, t, b)};
@@ -2369,8 +2384,11 @@ static void t12_canvas() {
         refused("a prefix the page doesn't have", "<my:Thing />", "has a prefix the HUD page doesn't have");
         refused("a Style of another type", "<Grid" + small + " />", "is on a <Grid>");
         std::string many = "<Grid>";
-        for (int i = 0; i < 65; ++i) many += "<Grid Opacity=\"{Binding N0}\" />";
-        refused("65 bindings", many + "</Grid>", "65 bindings, more than the 64");
+        for (std::size_t i = 0; i <= kHudCanvasBindings; ++i) many += "<Grid Opacity=\"{Binding N0}\" />";
+        refused("a binding over the limit", many + "</Grid>",
+                std::to_string(kHudCanvasBindings + 1) + " bindings, more than the " + std::to_string(kHudCanvasBindings));
+        refused("a picture outside the game's texture folders", "<local:FZMaterial" + rt + " ImageSource=\"/Mine/picture.png\" />",
+                "pictures of its own");
 
         // two canvases, one refused: the other is in
         const std::vector<HudCanvas> two = {canvas(0, "<Grid x:Name=\"No\" />", 0, 0, 0), canvas(1, good, 2, 1, 1)};
@@ -2411,11 +2429,11 @@ static void t12_canvas() {
               "T12 a number that changed is told in the next frame, and one that didn't isn't");
         v[0] = std::nanf("");
         r.e->canvas_numbers(a, v, 2);
-        r.e->canvas_text(a, 0, std::string(80, 'x').c_str());
+        r.e->canvas_text(a, 0, std::string(300, 'x').c_str());
         r.e->canvas_switches(a, 0);
         r.steps(8);
-        check(r.fval("Cv0N0") == 0.0f && r.text("Cv0T0") == std::wstring(64, L'x') && r.val("Cv0B0") == 0 && r.lines_with("longer than 64 characters") == 1,
-              "T12 NaN counts as 0, a text is cut at 64 characters (logged), and the switch goes off");
+        check(r.fval("Cv0N0") == 0.0f && r.text("Cv0T0") == std::wstring(256, L'x') && r.val("Cv0B0") == 0 && r.lines_with("longer than 256 characters") == 1,
+              "T12 NaN counts as 0, a text is cut at 256 characters (logged), and the switch goes off");
 
         // 32 numbers in one frame, all told in it: outside the 24-values budget
         float many[32];

@@ -1620,10 +1620,10 @@ int HudEngine::canvas_text(int layer, uint32_t which, const char* utf8) {
     if (L.cv_numbers < 0 || which >= static_cast<uint32_t>(L.cv_texts)) return 0;
     unsigned f     = 0;
     uint32_t o     = 0;
-    std::wstring w = hud_text(utf8, 64, false, &f, &o);
+    std::wstring w = hud_text(utf8, 256, false, &f, &o);
     if ((f & kHudTextControl) && d.once_l(layer, "canvas control"))
         d.mlog(layer, "set_hud_canvas_text: a text has a line break or another control character; shown as a space");
-    if ((f & kHudTextCut) && d.once_l(layer, "canvas cut")) d.mlog(layer, "set_hud_canvas_text: a text is longer than 64 characters; the rest is cut");
+    if ((f & kHudTextCut) && d.once_l(layer, "canvas cut")) d.mlog(layer, "set_hud_canvas_text: a text is longer than 256 characters; the rest is cut");
     if ((f & kHudTextOdd) && d.once_l(layer, "canvas odd"))
         d.mlog(layer, fmt("set_hud_canvas_text: a text has letters outside the set seen working in the HUD's fonts (U+%04X); they may show as boxes", o));
     std::scoped_lock lk{L.mu};

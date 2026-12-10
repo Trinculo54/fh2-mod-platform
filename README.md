@@ -6,6 +6,10 @@ It's the `d3dcompiler_47.dll` that sits next to `azimuth.exe`, and from 2.7.4 th
 
 Mods currently built on it are [Achievements](https://github.com/Trinculo54/fh2-achievements), which brings back the game's Xbox achievements offline, [FH2 Universal Radio](https://github.com/Trinculo54/FH2-Universal-Radio), which plays Spotify and more on the in-game radio, [WheresMyBuddy](https://github.com/Trinculo54/WheresMyBuddy), which puts your Xbox friends in the game as Drivatars, and [WreckingBall](https://github.com/Trinculo54/WreckingBall), which makes trees, fences, railings, roadside clutter and telephone poles break when you drive into them. It works alongside [Forza Horizon 2 Extra Options](https://github.com/RokkuDayo/forzahorizon2_extraoptions), which loads through `winmm.dll`.
 
+## What's new in 2.9.3
+
+A release for mod makers. API 12 lets a mod's page send the player straight back to driving (`close_menus`), and a page of your own design gets the View button, 128 slots and message boxes with no Back item. The HUD canvas takes 512 numbers, 96 texts and 32 switches. For players, the COMMUNITY tab's FORZA HUB tile can now open a mod's page, as ACHIEVEMENTS can; the PORSCHE tab's is left alone. Every mod built for 2.9.2 or older works as it did. [docs/release-notes-2.9.3.md](docs/release-notes-2.9.3.md) has the details.
+
 ## What's new in 2.9.2
 
 A fix release for car packs. With Extra Options and car packs installed, free roam stuttered every few seconds: each time a Drivatar's car loaded, the game checked every car pack's folder on disk for each of the car's files, thousands of checks in one frame. Each pack now knows its own files and answers for the ones it hasn't got without the disk, and the stutters are gone (from about one second in ten with a long frame to one in two hundred and fifty, in a test with four packs). A car pack can also bring an engine sound bank of its own now: the platform adds its sound names to the game's list, so the car is heard. Nothing changes for mods or for installs without car packs. [docs/release-notes-2.9.2.md](docs/release-notes-2.9.2.md) has the details.

@@ -34,6 +34,7 @@ void log_line(const std::string& who, const std::string& text) {
 }
 fs::path azimuth_dir() { return g_dir; }
 Launched launched_game() { return Launched::not_yet; }
+void settings_game_language() {}   // (the HUD page: none here)
 int game_language(char* code, size_t size) {
     if (!code || size < 4) return 0;
     code[0] = '\0';

@@ -154,6 +154,7 @@ struct ModPage {
     std::array<std::atomic<int>, FH2_PAGE_SLOTS> slots{};
     std::string tile_text;           // on its tile (set_page_tile_text)
     uint32_t tile_back = 0, tile_fore = 0;   // its tile's colours, 0xAARRGGBB; 0 the game's (set_page_tile_colors)
+    std::string tile_icon;           // its tile's icon, a texture path; empty the game's (set_page_tile_icon)
     // API 10: its help bar (set_page_help: the prompts accepted; none = the platform's own) and its hint line
     // (set_page_hints' texts, and show_page_hint's choice: -1 for none, and its FH2_HINT_ kind)
     std::vector<HelpPrompt> help;
@@ -165,23 +166,35 @@ std::deque<ModPage> g_pages;         // guarded by g_mu (pages are never removed
 constexpr std::size_t kMaxPages    = 64;
 constexpr std::size_t kMaxPageRows = 1000;
 
-// The game's tiles a page can take over: each one's handler calls 0x140CB47B0(page, &out,
-// 0xFE), a UI command that brought up the Xbox's own achievements app. Those calls (hook_call)
-// open the page instead; the handler's own checks still run first.
+// The game's tiles a page can take over, of two kinds:
+// - calls: the tile's handler calls 0x140CB47B0(page, &out, 0xFE), a UI command that brought up
+//   the Xbox's own achievements app. Those calls (hook_call) open the page instead; the handler's
+//   own checks still run first.
+// - handlers: the tile's handler is `void(page)`, which checks the tile has the focus
+//   (0x140DC17D0(page, name), the name a String* in a global) and then does what the tile did on
+//   the Xbox. The handler itself is hooked (hook_function): with the focus, it opens the page
+//   instead; without it, the game's handler runs (it moves the focus to the tile).
 struct GameTile {
     const char* name;
-    uintptr_t calls[2];              // the CALL instructions (rva)
-    const char* buttons[2];          // the tiles in A_PauseMenu.xaml
+    uintptr_t calls[2];              // calls kind: the CALL instructions (rva), else 0
+    const char* buttons[2];          // the tiles in A_PauseMenu.xaml; the second (the PORSCHE tab's) may be NULL for none
+    uintptr_t handlers[2];           // handlers kind: the tiles' handlers (rva), else 0 (and 0 for a tile it hasn't)
+    uintptr_t names[2];              // handlers kind: the globals holding the tiles' names (rva)
 };
 constexpr GameTile kTiles[] = {
     // PART_Button_Achievements (0x140DBD610, on the PROGRESS tab) and the PORSCHE tab's
     // PART_Button_Panama_Achievements (0x140DBF150, which first checks the tile has the focus)
-    {"Achievements", {0x0DBD635, 0x0DBF185}, {"PART_Button_Achievements", "PART_Button_Panama_Achievements"}},
+    {"Achievements", {0x0DBD635, 0x0DBF185}, {"PART_Button_Achievements", "PART_Button_Panama_Achievements"}, {}, {}},
+    // PART_Button_ForzaHub (on the COMMUNITY tab), which on the Xbox opened the Forza Hub app (a state-machine
+    // event, or 0x141422F10 once the page's +0x310 is set). Only that one: the PORSCHE tab's
+    // PART_Button_Panama_ForzaHub (0x140DBF360, name 0x142E10818) keeps doing what it does, so the PORSCHE tab stays the DLC's.
+    {"ForzaHub", {}, {"PART_Button_ForzaHub", nullptr}, {0x0DBE2D0, 0}, {0x2E10AA8, 0}},
 };
 // Where the player finds each tile, for the row of a page that's only on its tile: whole sentences, so each
 // language words them its own way, with the tabs' and the tile's names as the game shows them there.
-const char* const kTileOnlyThere[] = {"Open it from Pause > PROGRESS > ACHIEVEMENTS, or the PORSCHE tab's ACHIEVEMENTS tile."};
-const char* const kTileToo[]       = {"Pause > PROGRESS > ACHIEVEMENTS opens it too."};
+const char* const kTileOnlyThere[] = {"Open it from Pause > PROGRESS > ACHIEVEMENTS, or the PORSCHE tab's ACHIEVEMENTS tile.",
+                                      "Open it from Pause > COMMUNITY > FORZA HUB."};
+const char* const kTileToo[]       = {"Pause > PROGRESS > ACHIEVEMENTS opens it too.", "Pause > COMMUNITY > FORZA HUB opens it too."};
 constexpr std::size_t kTileCount = sizeof kTiles / sizeof kTiles[0];
 // the page in g_pages that has each tile, or -1 (guarded by g_mu)
 std::array<int, kTileCount> g_tile_page = [] {
@@ -850,8 +863,11 @@ uint8_t* page_text_descriptor(const wchar_t* n) {
     return nullptr;
 }
 
+void page_later_tick();   // set_page_slot and focus_page_element from other threads (with pages_set_slot)
+
 // The game's tick (ui_sounds.cpp's): the refreshes asked for since the last one.
 void page_text_tick() {
+    page_later_tick();
     std::vector<std::pair<void*, void*>> raise;   // page, descriptor
     {
         std::scoped_lock lk{g_page_text_mu};
@@ -1183,10 +1199,29 @@ const wchar_t* avui_string(uint8_t* name) {
     }
 }
 
+// What the HUD layer waits for (settings_properties_state): 0 not yet, 1 FindProperty hooked, -1 it never will be.
+std::atomic<int> g_props_state{0};
+std::atomic<bool> g_find_held_said{false};
+
 uint8_t* d_find_property(uint8_t* type, uint8_t* name) {
     if (uint8_t* r = o_find_property(type, name)) return r;
     const wchar_t* n = avui_string(name);
     if (!n || std::wcsncmp(n, L"FH2Mod_", 7) != 0) return nullptr;
+    // FindProperty goes in early (early_find_property), ahead of hook_game's checks: a page the game builds in those
+    // seconds (the HUD, for a player straight from the title into the world) waits for them, on its loading screen,
+    // rather than being built without the platform's values for the whole session.
+    // Held once at most: after a wait that ran out, the game isn't held again this session (it was the game's thread,
+    // up to 15 s each time it asked).
+    static std::atomic<bool> gave_up{false};
+    if (g_props_state.load() == 0 && !gave_up.load()) {
+        const ULONGLONG t0 = GetTickCount64(), until = settings_hold_until(15000);
+        while (g_props_state.load() == 0 && GetTickCount64() < until) Sleep(10);
+        if (g_props_state.load() == 0) gave_up = true;
+        if (!g_find_held_said.exchange(true))
+            slog("the game asked for " + narrow(n) + " before the platform's checks were done: held it " + std::to_string(GetTickCount64() - t0) + " ms" +
+                 (gave_up.load() ? " (not done; it isn't held again)" : ""));
+    }
+    if (g_props_state.load() != 1) return nullptr;
     if (std::wcscmp(n, L"FH2Mod_RestartNotice") == 0) return notice_descriptor();
     if (std::wcscmp(n, L"FH2Mod_PanelText") == 0) return panel_descriptor(true);
     if (std::wcscmp(n, L"FH2Mod_PanelShown") == 0) return panel_descriptor(false);
@@ -3500,7 +3535,7 @@ std::string tile_template(const std::string& key, const char* strokes, const cha
 // and the background, title, line and icon colours bound to the page's FH2Mod_Tile..._<t>
 // (unset, they're the game's own). Only tiles a mod's page has get it.
 std::string tile_template_key(std::size_t t) { return "FH2Mod_Template_IconTile_" + std::to_string(t); }
-std::string icon_tile_text_template(std::size_t t) {
+std::string icon_tile_text_template(std::size_t t, const std::string& icon) {
     const std::string n = std::to_string(t);
     auto bind = [&](const char* prop) {
         return std::string("{Binding FH2Mod_") + prop + "_" + n + ", RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type Page}}}";
@@ -3514,7 +3549,10 @@ std::string icon_tile_text_template(std::size_t t) {
            "                    <Grid Style=\"{StaticResource A_Style_Grid_MotionBlur}\">\r\n"
            "                        <local:FZMaterial Style=\"{StaticResource A_Style_FZMaterial_TileBackground}\" Color=\"" + bind("TileBack") + "\" />\r\n"
            "                        <local:FZMaterial Style=\"{StaticResource A_Style_FZMaterial_LockableIcon}\" Color=\"" + bind("TileIcon") + "\" "
-           "ImageSource=\"{Binding DataContext.Icon, RelativeSource={RelativeSource TemplatedParent}}\" HorizontalAlignment=\"Stretch\" VerticalAlignment=\"Stretch\" />\r\n"
+           "ImageSource=\"" + (icon.empty() ? std::string("{Binding DataContext.Icon, RelativeSource={RelativeSource TemplatedParent}}") : icon) +
+           // a mod's own picture fills the tile without stretching (a photo needn't be square)
+           (icon.empty() ? std::string() : std::string("\" Stretch=\"UniformToFill\" ClipToBounds=\"True")) +
+           "\" HorizontalAlignment=\"Stretch\" VerticalAlignment=\"Stretch\" />\r\n"
            "                        <ContentControl Content=\"{Binding (local:BindingProxy.A), RelativeSource={RelativeSource TemplatedParent}}\" "
            "Style=\"{StaticResource A_Style_ContentControl_NotificationBadge}\" HorizontalAlignment=\"Left\" VerticalAlignment=\"Bottom\" "
            "Height=\"30\" Panel.ZIndex=\"1\" Margin=\"20,0,0,20\" />\r\n"
@@ -3725,9 +3763,15 @@ bool write_pause_menu() {
             }
             bool any = false;
             for (const char* b : kTiles[t].buttons)
-                if (add_tile_text(page, b, t)) any = true;
+                if (!b) continue;
+                else if (add_tile_text(page, b, t)) any = true;
                 else slog(std::string(b) + " doesn't look as expected; it shows no text or colours");
-            if (any) res += icon_tile_text_template(t);
+            std::string icon;   // set_page_tile_icon's
+            {
+                std::scoped_lock lk{g_mu};
+                if (g_tile_page[t] >= 0) icon = g_pages[static_cast<std::size_t>(g_tile_page[t])].tile_icon;
+            }
+            if (any) res += icon_tile_text_template(t, icon);
         }
     page.insert(page.find(items_at) + items_at.size(), res);
     const std::size_t tab_at = page.find(tab);
@@ -3736,6 +3780,163 @@ bool write_pause_menu() {
         page.replace(b, badge.size(), "Tag=\"{Binding FH2Mod_ErrorBadge}\"");
     if (!red_badge(page, tab_at)) slog("couldn't make the MODS tab's badge red; it's the game's colour");
     return set_file(&g_owner_mod, "UI/Scenes/Anthem/A_PauseMenu.xaml", page.data(), page.size()) != 0;
+}
+
+// close_menus: a mod page leaves the pause menu for the road. A HUD page can only leave by "back", so back from a mod
+// page goes through a sticky check in the flow (write_pause_flow): set, it goes where the pause menu's own B goes
+// (unpause_and_exit_to_hud) and clears it; unset, to the pause menu as before. The sticky is one of the game's own
+// (stickies are an enum, UISticky): CarMeetEnteredViaQuitShowdownForSolo, a one-shot flag the flows set (pause.xml's
+// quit-showdown) and check and clear straight away (car_meet.xml); set here only for the moment it takes the page to
+// go back, and cleared on the way. It's set as the flow's add_sticky does (States::AddSticky, 0x140945830): the name to
+// its id (0x14087ECA0), the "bool" type (0x1418A1F60, 0x14189FF70), "true" parsed (0x1418A0170, checked 0x1418A20A0),
+// a copy (0x141898190) stored in the UI manager's stickies (0x140940720, manager *0x1434E43B8). Then the page goes
+// back as B makes it (its vtable +0x518).
+bool g_flow_close = false;   // pause.xml has the check
+bool g_flow_travel = false;  // and the free-roam map's (fast_travel)
+bool g_wait_hooked = false;   // the free-roam map button hooked (open_map, fast_travel)
+constexpr const char* kCloseSticky = "CarMeetEnteredViaQuitShowdownForSolo";
+std::atomic<bool> g_close_wanted{false};
+void* g_box_choosing = nullptr;   // in a mod's box's on_choose: the page under the box (close_menus from there)
+// The game's std::string (MSVC's): 16 bytes of text or a pointer to it, the size at +0x10 and the capacity at +0x18,
+// the text on the heap when the capacity is 16 or more. The game reads it so itself (game+0x1333453: cmp [rdi+0x18],
+// 0x10; jb, the buffer; else the pointer at +0). 0x14087ECA0 and 0x1418A0170 are given one, as States::AddSticky gives
+// them its stateflow attributes.
+struct MsvcStr {
+    union {
+        char buf[16];
+        const char* ptr;
+    };
+    std::size_t size, cap;
+};
+MsvcStr msvc_str(const char* t) {
+    MsvcStr m{};
+    m.size = std::strlen(t);
+    if (m.size < 16) std::memcpy(m.buf, t, m.size + 1), m.cap = 15;
+    else m.ptr = t, m.cap = m.size;
+    return m;
+}
+// The game functions close_menus, open_map and fast_travel call directly (not through a hook), checked byte for byte
+// as hook_game checks its own (code_matches), as the platform's hooks go in (hook_hub): a set that doesn't match turns
+// its features off for the session, with a log line. The functions' first bytes; for the two globals, a load of the
+// global followed by the call the platform makes with it, where the game does the same.
+struct CodeBytes {
+    uintptr_t rva;
+    std::vector<uint8_t> bytes;
+    const char* what;
+};
+std::vector<uint8_t> rip_load_then_call(uintptr_t at, uintptr_t global, uintptr_t callee) {   // mov rcx, [rip+g]; call f
+    std::vector<uint8_t> b = {0x48, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0};
+    const int32_t g = static_cast<int32_t>(global - (at + 7)), c = static_cast<int32_t>(callee - (at + 12));
+    std::memcpy(&b[3], &g, 4);
+    std::memcpy(&b[8], &c, 4);
+    return b;
+}
+bool code_set_matches(const std::vector<CodeBytes>& set, const char* features) {
+    for (const CodeBytes& c : set)
+        if (!code_matches(c.rva, c.bytes.data(), c.bytes.size())) {
+            char b[16];
+            std::snprintf(b, sizeof b, "%llX", static_cast<unsigned long long>(c.rva));
+            slog(std::string("the game's code at game+") + b + " (" + c.what + ") doesn't look as expected; no " + features + " this session");
+            return false;
+        }
+    return true;
+}
+std::atomic<bool> g_sticky_code{false};       // the sticky's functions (close_menus, fast_travel)
+std::atomic<bool> g_transition_code{false};   // firing WaitForPause's onMap (open_map, fast_travel)
+std::atomic<bool> g_travel_code{false};       // FastTravelModule (fast_travel)
+void check_called_code() {
+    g_sticky_code = code_set_matches(
+        {
+            {0x087ECA0, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30}, "a sticky's id from its name"},
+            {0x18A1F60, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20}, "the value types"},
+            {0x189FF70, {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x8B, 0x19, 0x4C, 0x8B, 0xD2}, "a value type by its name"},
+            {0x18A0170, {0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x57, 0x41, 0x57, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00}, "a value parsed"},
+            {0x18A20A0, {0x48, 0x83, 0xEC, 0x28, 0x48, 0x83, 0x39, 0x00, 0x74, 0x1B}, "a value checked"},
+            {0x1898190, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x02, 0x48, 0x8B, 0xD9}, "a value copied"},
+            {0x0940720, {0x4C, 0x89, 0x44, 0x24, 0x18, 0x89, 0x54, 0x24, 0x10, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x30}, "a sticky stored"},
+            // States::AddSticky's own: the UI manager (*0x1434E43B8) loaded, and the sticky stored in it
+            {0x0945960, rip_load_then_call(0x0945960, 0x34E43B8, 0x0940720), "the UI manager's stickies"},
+        },
+        "close_menus or fast_travel");
+    g_transition_code = code_set_matches(
+        {
+            {0x1925260, {0x48, 0x83, 0x7A, 0x10, 0x00, 0x8B, 0x0D}, "a behaviour's transition fired"},
+            {0x19281B0, {0x8B, 0x0D, 0x22, 0x6A, 0xC2, 0x01, 0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00}, "a transition taken this update"},
+        },
+        "open_map or fast_travel");
+    g_travel_code = code_set_matches(
+        {
+            {0x08CA820, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0x49, 0x08, 0x48, 0x8B, 0xDA}, "FastTravelModule from the event bus"},
+            // the game's own: the event bus (*0x1434C0F40) loaded and the module asked of it
+            {0x08D173D, rip_load_then_call(0x08D173D, 0x34C0F40, 0x08CA820), "the event bus"},
+        },
+        "fast_travel");
+}
+
+// The sticky set to true (close_menus, fast_travel: the flow takes its way and clears it) or false (taken back where the
+// flow didn't run: the page didn't go back, the event wasn't fired). Only with g_sticky_code.
+// Set true by the platform since it last set it false. The flow's clear_sticky (its way out) can't be seen from here,
+// so this stays true after a close or fast travel that worked; back in free roam, d_wait_update sets the sticky false
+// once more either way (a no-op when the flow cleared it; the safety net when it didn't).
+std::atomic<bool> g_sticky_ours{false};
+bool set_close_sticky(bool on = true) {
+    MsvcStr name = msvc_str(kCloseSticky), data = msvc_str(on ? "true" : "false");
+    int id       = -1;
+    reinterpret_cast<void (*)(const MsvcStr*, int*)>(g_base + 0x087ECA0)(&name, &id);
+    if (id < 0) return false;
+    void* types = reinterpret_cast<void* (*)()>(g_base + 0x18A1F60)();
+    void* type  = types ? reinterpret_cast<void* (*)(void*, const char*)>(g_base + 0x189FF70)(types, "bool") : nullptr;
+    if (!type) return false;
+    alignas(16) uint8_t var[16] = {}, copy[16] = {};
+    reinterpret_cast<void (*)(void*, const MsvcStr*, void*)>(g_base + 0x18A0170)(var, &data, type);
+    const bool ok = reinterpret_cast<bool (*)(void*)>(g_base + 0x18A20A0)(var);
+    if (ok) {
+        void* v   = reinterpret_cast<void* (*)(void*, void*)>(g_base + 0x1898190)(copy, var);
+        void* mgr = *reinterpret_cast<void**>(g_base + 0x34E43B8);
+        if (mgr) reinterpret_cast<void (*)(void*, int, void*)>(g_base + 0x0940720)(mgr, id, v);
+    }
+    // the parsed value's object released through its vtable's slot 3, as States::AddSticky releases its own after
+    // storing the copy (game+0x14094596D: mov rcx, [rsp+0x30]; test; mov rax, [rcx]; call [rax+0x18])
+    if (void* o = *reinterpret_cast<void**>(var + 8)) (*reinterpret_cast<void (***)(void*)>(o))[3](o);
+    if (ok) g_sticky_ours = on;
+    return ok;
+}
+// The sticky taken back (false) where the platform set it and the flow may not have cleared it: guarded, as it's the game's.
+void clear_close_sticky(const char* why) {
+    if (!g_sticky_code.load()) return;
+    __try {
+        set_close_sticky(false);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_sticky_ours = false;
+    }
+    if (why) slog(std::string("the close/travel sticky taken back: ") + why);
+}
+uintptr_t g_close_fault = 0, g_close_fault_code = 0, g_close_fault_at = 0;
+int close_filter(EXCEPTION_POINTERS* ep) {
+    g_close_fault      = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
+    g_close_fault_code = ep->ExceptionRecord->ExceptionCode;
+    g_close_fault_at   = ep->ExceptionRecord->NumberParameters > 1 ? ep->ExceptionRecord->ExceptionInformation[1] : 0;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+// 1 the page went back; 0 it didn't (or the sticky couldn't be set); -1 a fault (logged here)
+int fire_close_guarded(void* page) {
+    __try {
+        if (!g_sticky_code.load() || !set_close_sticky()) return 0;
+        void** vt = *reinterpret_cast<void***>(page);
+        // back, as B; when it doesn't go (false), the flow never sees the sticky: taken back (fire_close)
+        return reinterpret_cast<bool (*)(void*)>(vt[0x518 / 8])(page) ? 1 : 0;
+    } __except (close_filter(GetExceptionInformation())) {
+        char b[160];
+        std::snprintf(b, sizeof b, "close_menus: fault %08llX at game+0x%llX (address %llX)", static_cast<unsigned long long>(g_close_fault_code),
+                      static_cast<unsigned long long>(g_close_fault - g_base), static_cast<unsigned long long>(g_close_fault_at));
+        slog(b);
+        return -1;
+    }
+}
+int fire_close(void* page) {
+    const int r = fire_close_guarded(page);
+    if (r != 1 && g_sticky_ours.load()) clear_close_sticky(r < 0 ? "the page's back faulted" : "the page didn't go back");
+    return r;
 }
 
 // The Marketplace tiles' events go to a node of ours that shows the HUD page (as one of the
@@ -3752,11 +3953,146 @@ bool write_pause_flow() {
         slog("stateflow pause.xml doesn't look as expected; no MODS tab");
         return false;
     }
+    // back from the page: to the pause menu, or (close_menus: a sticky set just before) out of it, where the pause
+    // menu's own B goes; the sticky is cleared on the way
+    const std::string sticky = kCloseSticky;
     flow.insert(n, "<node id=\"_fh2mod_page\" state=\"ui_screens.show_hud_options\">\r\n"
-                   "      <exit id=\"back\" target=\"pause_menu.enterback\" />\r\n"
+                   "      <exit id=\"back\" target=\"_fh2mod_page_back\" />\r\n"
+                   "    </node>\r\n\r\n    "
+                   "<node id=\"_fh2mod_page_back\" state=\"global.check_bool_sticky\" name=\"" + sticky + "\">\r\n"
+                   "      <exit id=\"true\" target=\"_fh2mod_page_close\" />\r\n"
+                   "      <exit id=\"false\" target=\"pause_menu.enterback\" />\r\n"
+                   "      <exit id=\"unset\" target=\"pause_menu.enterback\" />\r\n"
+                   "    </node>\r\n\r\n    "
+                   "<node id=\"_fh2mod_page_close\" state=\"global.clear_sticky\" name=\"" + sticky + "\">\r\n"
+                   "      <exit target=\"unpause_and_exit_to_hud\" />\r\n"
                    "    </node>\r\n\r\n    ");
     flow.replace(e, exit.size(), "<exit id=\"car_packs\" target=\"_fh2mod_page\" />");
-    return set_file(&g_owner_mod, "stateflow/pause.xml", flow.data(), flow.size()) != 0;
+    // fast_travel (API 12): free roam's map event (onMap, which the platform fires itself, wait_for_pause_update) goes
+    // through the same sticky: set, the game's own fast travel over its loading screen to where the module was told;
+    // unset, the map as before. The sticky is set only in the update that fires the event, and cleared on the way.
+    const std::string map_exit = "<exit id=\"map\" target=\"map_flow\" />";
+    const std::string map_node = "<node id=\"map_flow\" state=\"map_flow\">";
+    const std::size_t me = flow.find(map_exit);
+    if (me != std::string::npos && flow.find(map_exit, me + 1) == std::string::npos && flow.find(map_node) != std::string::npos) {
+        flow.replace(me, map_exit.size(), "<exit id=\"map\" target=\"_fh2mod_map\" />");
+        flow.insert(flow.find(map_node),
+                    "<node id=\"_fh2mod_map\" state=\"global.check_bool_sticky\" name=\"" + sticky + "\">\r\n"
+                    "      <exit id=\"true\" target=\"_fh2mod_travel_clear\" />\r\n"
+                    "      <exit id=\"false\" target=\"map_flow\" />\r\n"
+                    "      <exit id=\"unset\" target=\"map_flow\" />\r\n"
+                    "    </node>\r\n\r\n    "
+                    "<node id=\"_fh2mod_travel_clear\" state=\"global.clear_sticky\" name=\"" + sticky + "\">\r\n"
+                    "      <exit target=\"_fh2mod_travel\" />\r\n"
+                    "    </node>\r\n\r\n    "
+                    "<node id=\"_fh2mod_travel\" state=\"fast_travel.fast_travel_to_position_no_cutscene\" wait_for_pending_traffic=\"false\">\r\n"
+                    "      <exit target=\"_fh2mod_travel_hud\" />\r\n"
+                    "    </node>\r\n\r\n    "
+                    // the HUD back over the loading screen, as map_flow does after its fast travel (without it the
+                    // loading screen stayed up, the car already there)
+                    "<node id=\"_fh2mod_travel_hud\" state=\"ui_screens.show_hud_and_continue\">\r\n"
+                    "      <exit target=\"wait_for_pause\" />\r\n"
+                    "    </node>\r\n\r\n    ");
+        g_flow_travel = true;
+    } else {
+        slog("stateflow pause.xml's free-roam map exit doesn't look as expected; no fast_travel this session");
+    }
+    g_flow_close = set_file(&g_owner_mod, "stateflow/pause.xml", flow.data(), flow.size()) != 0;
+    g_flow_travel = g_flow_travel && g_flow_close;
+    return g_flow_close;
+}
+
+// ---- open_map and fast_travel (API 12) --------------------------------------------------------------------------
+// Free roam's map button: the pause flow's WaitForPause behaviour (States::WaitForPause, vtable 0x142D2F6F8) fires
+// its transitions from its update (slot +0x70, 0x140964810) with 0x141925260(behaviour, transition); onMap is at
+// +0x118. Its code is one other mods check, so the vtable slot is what's hooked: the update runs as before, and a
+// mod's request is fired after it, when nothing else was taken this update (0x1419281B0).
+// The destination: FastTravelModule (0x1408CA820(event bus *0x1434C0F40, shared_ptr* out)), set by its own
+// 0x140561F20 (position mode, +0xB4 = 1, the point at +0x100, and its event): its FastTravelMoveCar handler
+// (0x14055C800) then puts the car on the road nearest it (0x14055F240), as the flow's place_player_car asks.
+using WaitUpdateFn = void (*)(void*);
+WaitUpdateFn o_wait_update = nullptr;
+std::atomic<int> g_map_want{0};          // 1 the map, 2 a fast travel
+std::atomic<DWORD> g_map_until{0};
+float g_travel_to[3] = {};
+std::mutex g_travel_mu;
+bool travel_module_set(const float at[3]) {
+    void* bus = *reinterpret_cast<void**>(g_base + 0x34C0F40);
+    if (!bus) return false;
+    struct SharedPtr {
+        uint8_t* p;
+        uint8_t* ctrl;
+    } sp{};
+    reinterpret_cast<void* (*)(void*, SharedPtr*)>(g_base + 0x8CA820)(bus, &sp);
+    if (!sp.p) return false;
+    // the module's own destination setter (0x140561F20(module, const __m128*, cost)): position mode, the point, and the
+    // event the fast travel waits on (written by hand, without it, the loading screen never went); cost 0, no credits
+    alignas(16) float pos[4] = {at[0], at[1], at[2], 0};
+    reinterpret_cast<void (*)(void*, const float*, int)>(g_base + 0x561F20)(sp.p, pos, 0);
+    // the shared_ptr given back released as the game releases it after the same call (game+0x1408D1767): the uses at
+    // +8, then the control block's _Destroy (vtable slot 0); the weaks at +0xC, then its _Delete_this (slot 1)
+    if (uint8_t* ctrl = sp.ctrl) {
+        using Fn = void (*)(void*);
+        if (_InterlockedDecrement(reinterpret_cast<volatile long*>(ctrl + 8)) == 0) {
+            (*reinterpret_cast<Fn**>(ctrl))[0](ctrl);
+            if (_InterlockedDecrement(reinterpret_cast<volatile long*>(ctrl + 0xC)) == 0) (*reinterpret_cast<Fn**>(ctrl))[1](ctrl);
+        }
+    }
+    return true;
+}
+bool fire_map_guarded(void* self, int want, const float* at) {
+    __try {
+        if (!g_transition_code.load()) return false;
+        if (want == 2 && (!g_travel_code.load() || !g_sticky_code.load() || !travel_module_set(at) || !set_close_sticky())) return false;
+        reinterpret_cast<void (*)(void*, void*)>(g_base + 0x1925260)(self, static_cast<uint8_t*>(self) + 0x118);
+        return true;
+    } __except (close_filter(GetExceptionInformation())) {
+        return false;
+    }
+}
+void d_wait_update(void* self) {
+    o_wait_update(self);
+    static std::atomic<bool> told_thread{false};   // (once) as custom_page_button's: they must be the same thread
+    if (!told_thread.exchange(true)) slog("the free-roam stateflow (WaitForPause) runs on thread " + std::to_string(GetCurrentThreadId()));
+    // Back driving in free roam after the platform set the sticky: set false again (silently: the flow has normally cleared
+    // it already), so a flow that didn't run can't leave it for a later B from a mod page or the map button to act on.
+    if (g_sticky_ours.load()) clear_close_sticky(nullptr);
+    const int want = g_map_want.load();
+    if (!want) return;
+    if (playing_online()) {   // refused when asked; refused here too if the session went online since
+        g_map_want = 0;
+        slog(want == 2 ? "fast_travel: playing online; no fast travel" : "open_map: playing online; no map");
+        return;
+    }
+    if (static_cast<int32_t>(g_map_until.load() - GetTickCount()) < 0) {
+        g_map_want = 0;
+        slog(want == 2 ? "fast_travel: the game wasn't driving in free roam in time; no fast travel" : "open_map: the game wasn't driving in free roam in time; no map");
+        return;
+    }
+    if (reinterpret_cast<bool (*)(void*)>(g_base + 0x19281B0)(self)) return;   // a transition taken this update: the next one
+    g_map_want = 0;
+    float at[3];
+    {
+        std::scoped_lock lk{g_travel_mu};
+        std::memcpy(at, g_travel_to, sizeof at);
+    }
+    if (!fire_map_guarded(self, want, at)) {
+        slog(want == 2 ? "fast_travel: the fast travel couldn't be started" : "open_map: the map couldn't be opened");
+        if (g_sticky_ours.load()) clear_close_sticky("the map event wasn't fired");
+    }
+}
+bool hook_wait_for_pause(FH2Mod* m) {
+    void** slot = reinterpret_cast<void**>(g_base + 0x2D2F6F8 + 0x70);
+    // the destination setter: mov [rcx+0xB0], 1; mov [rcx+0xB4], -1
+    static const uint8_t setter[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0xC7, 0x81, 0xB0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+                                     0xC7, 0x81, 0xB4, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF};
+    if (*slot != reinterpret_cast<void*>(g_base + 0x964810) || !code_matches(0x561F20, setter, sizeof setter)) {
+        slog("the free-roam map button's code doesn't look as expected; no open_map or fast_travel");
+        return false;
+    }
+    FH2Hook* h = g_api->hook_pointer(m, "WaitForPause update (open_map, fast_travel)", slot, reinterpret_cast<void*>(&d_wait_update),
+                                     reinterpret_cast<void**>(&o_wait_update));
+    return h && g_api->enable_hooks(m, h);
 }
 
 // ---- the Mods tile ---------------------------------------------------------------------------
@@ -4415,6 +4751,7 @@ void notify_view(int k) {
 }
 
 std::string g_focus_again;   // focus this once more when the button comes up (UI thread only)
+bool g_focus_swallow = false;   // g_focus_again is a box's or on_open's: the next press only focuses (UI thread only)
 
 // Shows view k of Installed mods, forwards (A) or back (B), with the focus on its row `row`.
 void switch_view(void* page, int k, bool back, int row) {
@@ -4448,6 +4785,7 @@ void switch_view(void* page, int k, bool back, int row) {
     notify_panel(nullptr);   // the hint, the legend or nothing
     if (!focus_named(page, name.c_str())) slog("couldn't focus " + name);
     g_focus_again = name;   // the list has only just been shown; by the button's release it's laid out
+    g_focus_swallow = false;
     if (k == 0) {
         slog("back to the list");
     } else if (static_cast<std::size_t>(k) < g_view_page.size() && g_view_page[k] >= 0) {
@@ -4473,6 +4811,7 @@ void resume_view(void* page) {
     g_view_selected = row;
     if (focus_named(page, name.c_str())) {
         g_focus_again = name;   // once more on the button's release, as switch_view does
+        g_focus_swallow = false;
         slog("back on the page the player left");
         return;
     }
@@ -4594,11 +4933,18 @@ constexpr int kButtonB                       = 45;
 using PageButtonFn = bool (*)(void* page, int button, bool pressed);
 PageButtonFn o_hud_page_button = nullptr;
 
+thread_local bool g_in_on_button = false;   // in a page's on_button (close_menus is asked for only from there or a box)
 bool call_on_button(FH2PageButtonFn fn, void* user, const char* key, int button, int* result) {
+    // a close request is only ever this call's: one left from anywhere else is dropped first
+    g_close_wanted = false;
+    g_in_on_button = true;
     __try {
         *result = fn(user, key, button);
+        g_in_on_button = false;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_in_on_button = false;
+        g_close_wanted = false;
         return false;
     }
 }
@@ -4611,7 +4957,7 @@ bool call_on_button(FH2PageButtonFn fn, void* user, const char* key, int button,
 // arrows (23-26) and the number pad's 8/2/4/6 together, LB PageUp (19) and RB PageDown (20) (seen
 // on a pad in game). The table's other pairs, the shifts (116, 117) and the controls (118, 119),
 // aren't the bumpers.
-bool g_custom_handled[7] = {};   // per FH2_BUTTON_: the press was handled, so its release is too
+bool g_custom_handled[9] = {};   // per FH2_BUTTON_: the press was handled, so its release is too
 std::set<int> g_buttons_seen;
 
 int pad_button(int key) {
@@ -4622,12 +4968,32 @@ int pad_button(int key) {
         case 68: return FH2_BUTTON_Y;
         case 19: return FH2_BUTTON_LB;
         case 20: return FH2_BUTTON_RB;
+        case 13: return FH2_BUTTON_VIEW;   // View (seen on a pad in game)
+        case 7: return FH2_BUTTON_MENU;    // Menu (seen on a pad in game, the pause page does nothing with it)
         default: return 0;
     }
 }
 
 bool custom_page_button(void* page, int j, int button, bool pressed) {
+    // (once) the thread mod pages' buttons run on: close_menus sets the sticky here, and the game's stateflow
+    // (d_wait_update) reads and clears it; 0x140940720 writes the UI manager's sticky map unlocked, so the two must match
+    static std::atomic<bool> told_thread{false};
+    if (!told_thread.exchange(true)) slog("mod page buttons run on thread " + std::to_string(GetCurrentThreadId()));
     const int code = pad_button(button);
+    // a focus not applied yet: the next press of any button applies it. A box's on_choose's or on_open's (pages_focus)
+    // goes no further (after a box, the focus may be on an element that's gone); any other (once more, as a view or a
+    // focus from a mod's thread only just shown) lets the press go on: the player's first d-pad press used to only focus
+    if (pressed && !g_focus_again.empty() && !code) {
+        focus_named(page, g_focus_again.c_str());
+        g_focus_again.clear();
+        const bool swallow = g_focus_swallow;
+        g_focus_swallow    = false;
+        if (swallow) {   // a box's or on_open's: the press only focuses
+            slog("focused at a press of button " + std::to_string(button));
+            return true;
+        }
+        // (a focus made again, from a mod's thread or a view just shown) it's where the mod asked; the press goes on from there
+    }
     if (!code) {
         const bool dpad = (button >= 23 && button <= 26) || button == 76 || button == 78 || button == 80 || button == 82;
         if (pressed && !dpad && g_buttons_seen.insert(button).second) slog("button " + std::to_string(button) + " on a mod's page");
@@ -4647,6 +5013,7 @@ bool custom_page_button(void* page, int j, int button, bool pressed) {
         }
         int r = FH2_PAGE_IGNORED;
         g_focus_again.clear();   // a press of its own: nothing left over to focus on its release
+        g_focus_swallow = false;
         if (fn) {
             InCallback in{page, -1};
             UiCallback cb{mod, UiCb::page, page, j};
@@ -4657,11 +5024,18 @@ bool custom_page_button(void* page, int j, int button, bool pressed) {
             }
         }
         g_custom_handled[code] = r != FH2_PAGE_IGNORED;
+        if (g_close_wanted.exchange(false)) {   // close_menus from on_button: the page leaves the pause menu
+            if (const int fired = fire_close(page); fired == 0) slog("close_menus: the page didn't go back; the menus stay");
+            else if (fired < 0) slog("close_menus: the page's back faulted (above); the menus stay");
+            if (r == FH2_PAGE_HANDLED_SELECT) play_sound(kSoundSelect);
+            return true;
+        }
         if (r == FH2_PAGE_HANDLED_SELECT) play_sound(kSoundSelect);
         else if (r == FH2_PAGE_HANDLED_BACK) play_sound(kSoundBack, RVA_BACK_SOUNDS);
     } else if (!g_focus_again.empty()) {
         focus_named(page, g_focus_again.c_str());   // the element may only just have been shown
         g_focus_again.clear();
+        g_focus_swallow = false;
     }
     if (g_custom_handled[code] || code == FH2_BUTTON_A) return true;   // A never leaves the page
     return o_hud_page_button(page, button, pressed);
@@ -4717,6 +5091,7 @@ bool d_hud_page_button(void* page, int button, bool pressed) {
         if (!pressed && !g_focus_again.empty()) {
             focus_named(page, g_focus_again.c_str());
             g_focus_again.clear();
+            g_focus_swallow = false;
         }
         const int view = g_view.load();
         if (view == 0 && button == kButtonB) return o_hud_page_button(page, button, pressed);   // leave the page
@@ -4925,11 +5300,59 @@ void** d_tile_command(void* page, void** out, int command) {
     open_hub_page(page, kHubTilePage + T);
     return out;
 }
+// The handlers kind (see kTiles): the tile's handler, `void(page)`. With the tile focused it opens the page;
+// otherwise the game's handler runs, which only moves the focus to the tile.
+using TileHandlerFn = void (*)(void* page);
+using TileFocusedFn = bool (*)(void* page, void* name);
+TileHandlerFn o_tile_handler[kTileCount][2] = {};
+
+template <int T, int S>
+void d_tile_handler(void* page) {
+    int j = -1;
+    {
+        std::scoped_lock lk{g_mu};
+        j = g_tile_page[T];
+    }
+    if (j < 0 || !o_car_packs) return o_tile_handler[T][S](page);
+    void* name = *reinterpret_cast<void**>(g_base + kTiles[T].names[S]);
+    if (!name || !reinterpret_cast<TileFocusedFn>(g_base + 0x0DC17D0)(page, name)) return o_tile_handler[T][S](page);
+    slog(std::string("the ") + kTiles[T].name + " tile: opening a mod's page");
+    open_hub_page(page, kHubTilePage + T);
+}
+
 void* const kTileDetours[kTileCount][2] = {
     {reinterpret_cast<void*>(&d_tile_command<0, 0>), reinterpret_cast<void*>(&d_tile_command<0, 1>)},
+    {reinterpret_cast<void*>(&d_tile_handler<1, 0>), reinterpret_cast<void*>(&d_tile_handler<1, 1>)},
 };
 
-// Hooks the calls of the tiles that have a page. Where the code isn't as expected, the tile
+// Whether tile t's code is as expected, for its kind.
+bool tile_code_matches(std::size_t t) {
+    bool ok = true;
+    if (kTiles[t].calls[0]) {
+        // mov r8d, 0xFE; mov rcx, rbx; call 0x140CB47B0
+        for (uintptr_t call : kTiles[t].calls) {
+            const int32_t rel = static_cast<int32_t>(0x0CB47B0 - (call + 5));
+            uint8_t expect[14] = {0x41, 0xB8, 0xFE, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xCB, 0xE8};
+            std::memcpy(expect + 10, &rel, 4);
+            ok = ok && code_matches(call - 9, expect, sizeof expect);
+        }
+        return ok;
+    }
+    // push rbx; sub rsp, 0x20; mov rdx, [name]; mov rbx, rcx; call 0x140DC17D0
+    for (int c = 0; c < 2; ++c) {
+        const uintptr_t h = kTiles[t].handlers[c];
+        if (!h) continue;   // the tile has no second one
+        const int32_t name_rel = static_cast<int32_t>(kTiles[t].names[c] - (h + 13));
+        const int32_t call_rel = static_cast<int32_t>(0x0DC17D0 - (h + 21));
+        uint8_t expect[21] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x15, 0, 0, 0, 0, 0x48, 0x8B, 0xD9, 0xE8};
+        std::memcpy(expect + 9, &name_rel, 4);
+        std::memcpy(expect + 17, &call_rel, 4);
+        ok = ok && code_matches(h, expect, sizeof expect);
+    }
+    return ok;
+}
+
+// Hooks the calls (or handlers) of the tiles that have a page. Where the code isn't as expected, the tile
 // keeps doing what it did, and the page is only under Installed mods.
 void hook_tiles(FH2Mod* m) {
     for (std::size_t t = 0; t < kTileCount; ++t) {
@@ -4937,19 +5360,16 @@ void hook_tiles(FH2Mod* m) {
             std::scoped_lock lk{g_mu};
             if (g_tile_page[t] < 0) continue;
         }
-        // mov r8d, 0xFE; mov rcx, rbx; call 0x140CB47B0
-        bool ok = true;
-        for (uintptr_t call : kTiles[t].calls) {
-            const int32_t rel = static_cast<int32_t>(0x0CB47B0 - (call + 5));
-            uint8_t expect[14] = {0x41, 0xB8, 0xFE, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xCB, 0xE8};
-            std::memcpy(expect + 10, &rel, 4);
-            ok = ok && code_matches(call - 9, expect, sizeof expect);
-        }
+        bool ok = tile_code_matches(t);
         std::vector<FH2Hook*> made;
         for (int c = 0; c < 2 && ok; ++c) {
+            if (!kTiles[t].calls[c] && !kTiles[t].handlers[c]) continue;   // the tile has no second one
             const std::string name = std::string(kTiles[t].name) + " tile" + (c ? " (PORSCHE tab)" : "");
-            FH2Hook* h = g_api->hook_call(m, name.c_str(), reinterpret_cast<void*>(g_base + kTiles[t].calls[c]), kTileDetours[t][c],
-                                          reinterpret_cast<void**>(&o_tile_command[t][c]));
+            FH2Hook* h = kTiles[t].calls[0]
+                             ? g_api->hook_call(m, name.c_str(), reinterpret_cast<void*>(g_base + kTiles[t].calls[c]), kTileDetours[t][c],
+                                                reinterpret_cast<void**>(&o_tile_command[t][c]))
+                             : g_api->hook_function(m, name.c_str(), reinterpret_cast<void*>(g_base + kTiles[t].handlers[c]), kTileDetours[t][c],
+                                                    reinterpret_cast<void**>(&o_tile_handler[t][c]));
             ok = h != nullptr;
             if (h) made.push_back(h);
         }
@@ -4986,6 +5406,7 @@ void d_pause_menu_wire(void* page) {
     page_guard_closed();
     for (auto& obj : g_tile_page_obj) obj = nullptr;
     g_focus_again.clear();
+    g_focus_swallow = false;
     g_hub_asked  = 0;
     g_hub_builds = 0;
     o_pause_menu_wire(page);
@@ -5160,6 +5581,8 @@ void hook_hub() {
     }
     hook_tiles(m);
     hook_exit_tile(m);
+    check_called_code();
+    g_wait_hooked = g_transition_code.load() && hook_wait_for_pause(m);
     // The freeroam HUD shown: for the HUD's notice, and for the crash guard when a mod's page is on a tile (its mark
     // comes off once the player is back driving). The notice's property is made on the game's thread (d_hud_shown).
     bool tile_page = false;
@@ -5612,7 +6035,7 @@ bool show_box_page(void* page, int idx, int p) {
     const std::size_t n   = b.spec.choices.size();
     const int pages       = box_pages(n);
     p                     = std::clamp(p, 0, pages - 1);
-    std::vector<int> items = box_page_items(n, p);
+    std::vector<int> items = box_page_items(n, p, !b.spec.no_back);
     std::vector<FakeLocString*> labels;
     for (int it : items)
         labels.push_back(it >= 0 ? b.choices[it] : it == kBoxItemBack ? b.back : it == kBoxItemPrevious ? g_loc_previous : g_loc_next);
@@ -5654,7 +6077,11 @@ void box_answered(void* page, int idx, uint32_t choice) {
     }
     UiCallback cb{mod, UiCb::box, page, b.page_index};
     ui_note_callback(mod);
+    g_box_choosing = page;
+    g_close_wanted = false;
     if (!call_box_choose(b.spec.on_choose, b.spec.user, b.spec.key.c_str(), choice)) crashed_in(mod, "on_choose for message box " + b.spec.key);
+    g_box_choosing = nullptr;
+    if (g_close_wanted.exchange(false) && page && !fire_close(page)) slog("close_menus: the page under the box couldn't go back");
 }
 
 // An answer from a box that isn't the one the platform has up (the game showing a stray second box) goes nowhere,
@@ -5726,8 +6153,24 @@ FH2Hook* hook_title(FH2Mod* m) {
 }
 
 // ---- hooking up ----------------------------------------------------------------------------
-// What the HUD layer waits for (settings_properties_state): 0 not yet, 1 FindProperty hooked, -1 it never will be.
-std::atomic<int> g_props_state{0};
+
+// FindProperty, hooked on its own as the game's code is found ready, before the mods' hooks queue up (hooks.cpp's
+// set_early_hooks): with 20 mods hooking at once it went in seconds after the game started, and a player who went
+// straight from the title into the world had the HUD page built before it, without the HUD layer, for the session.
+std::atomic<bool> g_find_early{false};
+void early_find_property(void* game) {
+    if (!game || !g_api) return;
+    g_base = reinterpret_cast<uintptr_t>(game);
+    static const uint8_t kFind[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48};
+    if (!code_matches(RVA_FIND_PROPERTY, kFind, sizeof kFind)) return;   // hook_game says why
+    FH2Mod* m  = &g_owner_mod;
+    FH2Hook* h = g_api->hook_function(m, "AVUI::Type::FindProperty", reinterpret_cast<void*>(g_base + RVA_FIND_PROPERTY),
+                                      reinterpret_cast<void*>(&d_find_property), reinterpret_cast<void**>(&o_find_property));
+    if (!h) return;
+    g_find_early = true;   // made: hook_game's enable_hooks turns it on with the rest if it isn't on yet
+    slog(g_api->enable_hooks(m, h) ? "FindProperty hooked early, ahead of the mods' hooks"
+                                   : "FindProperty couldn't be turned on early; it's turned on with the rest");
+}
 
 void hook_game() {
     void* base = g_api->wait_for_code(0xFFFFFFFFu);
@@ -5755,7 +6198,8 @@ void hook_game() {
         {RVA_PAUSE_NAV_SIZE, {0xC7, 0x45, 0x40, 0x02, 0x00, 0x00, 0x00, 0xC7, 0x45, 0x48, 0x05, 0x00, 0x00, 0x00}},
     };
     for (const Check& c : checks)
-        if (!code_matches(c.rva, c.bytes.data(), c.bytes.size())) {
+        if (!(c.rva == RVA_FIND_PROPERTY && g_find_early.load()) &&   // hooked already: checked before it was
+            !code_matches(c.rva, c.bytes.data(), c.bytes.size())) {
             char b[16];
             std::snprintf(b, sizeof b, "%llX", static_cast<unsigned long long>(c.rva));
             slog(std::string("the game's code at game+") + b + " doesn't look as expected; no Mods tile");
@@ -5817,8 +6261,9 @@ void hook_game() {
 
     FH2Mod* m = &g_owner_mod;
     FH2Hook* title = g_title_page ? hook_title(m) : nullptr;
-    if (!g_api->hook_function(m, "AVUI::Type::FindProperty", reinterpret_cast<void*>(g_base + RVA_FIND_PROPERTY),
-                              reinterpret_cast<void*>(&d_find_property), reinterpret_cast<void**>(&o_find_property)) ||
+    if ((!g_find_early.load() &&
+         !g_api->hook_function(m, "AVUI::Type::FindProperty", reinterpret_cast<void*>(g_base + RVA_FIND_PROPERTY),
+                               reinterpret_cast<void*>(&d_find_property), reinterpret_cast<void**>(&o_find_property))) ||
         !g_api->hook_function(m, "PauseOptionsMenu: wire the tiles", reinterpret_cast<void*>(g_base + RVA_PAUSE_WIRE_TILES),
                               reinterpret_cast<void*>(&d_wire_tiles), reinterpret_cast<void**>(&o_wire_tiles)) ||
         !g_api->hook_function(m, "HUD options scene record", reinterpret_cast<void*>(g_base + RVA_HUD_SCENE_RECORD),
@@ -6244,6 +6689,51 @@ int pages_get_slot(FH2Mod* m, const char* key, int slot) {
     return j < 0 ? 0 : g_pages[j].slots[slot].load();
 }
 
+// API 12: set_page_slot and focus_page_element from a thread of the mod's own (a keyboard's answer, say) while the
+// page is up are done at the game's next tick, on its UI thread, as page_text_changed is: the slots' bindings told,
+// then the focus moved. (Before, they were only stored, and a mod had to wait for a press on the page.)
+namespace {
+std::mutex g_later_mu;
+std::vector<std::pair<int, int>> g_slots_later;   // page, slot
+std::string g_focus_later;
+int g_focus_later_page = -1;
+std::atomic<bool> g_later_no_tick{false};
+void page_later(int j, int slot, const char* focus) {
+    {
+        std::scoped_lock lk{g_later_mu};
+        if (slot >= 0 && g_slots_later.size() < 1024) g_slots_later.push_back({j, slot});
+        if (focus) g_focus_later = focus, g_focus_later_page = j;
+    }
+    if (!ui_tick_also(&page_text_tick) && !g_later_no_tick.exchange(true))
+        slog("set_page_slot / focus_page_element from another thread: the game's tick couldn't be hooked this session, so they wait "
+             "for the page's next button press or opening");
+}
+void page_later_tick() {
+    std::vector<std::pair<int, int>> slots;
+    std::string focus;
+    int focus_page = -1;
+    {
+        std::scoped_lock lk{g_later_mu};
+        if (g_slots_later.empty() && g_focus_later.empty()) return;
+        slots.swap(g_slots_later);
+        focus.swap(g_focus_later);
+        focus_page = g_focus_later_page;
+    }
+    const int shown = g_custom_shown.load();
+    std::sort(slots.begin(), slots.end());
+    slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+    for (const auto& [j, n] : slots)
+        if (j == shown) notify_slot(n, true);
+    if (!focus.empty() && focus_page == shown && shown >= 0) {
+        if (void* page = g_last_hud_page.load()) {
+            if (!focus_named(page, focus.c_str())) slog("couldn't focus " + focus + " (from another thread)");
+            g_focus_again = focus;   // once more at the next press, if the element was only just shown
+            g_focus_swallow = false;
+        }
+    }
+}
+}  // namespace
+
 int pages_set_slot(FH2Mod* m, const char* key, int slot, int value) {
     if (slot < 0 || slot >= FH2_PAGE_SLOTS) return 0;
     int j = -1, old = 0;
@@ -6254,8 +6744,12 @@ int pages_set_slot(FH2Mod* m, const char* key, int slot, int value) {
         old = g_pages[j].slots[slot].exchange(value);
     }
     // on the UI thread, in a callback for the page that's up: its bindings see it now (not the
-    // slot a binding is setting right now, from on_slot: that binding is in the middle of it)
-    if (old != value && g_in_callback && g_custom_shown.load() == j) notify_slot(slot, slot != g_setting_slot);
+    // slot a binding is setting right now, from on_slot: that binding is in the middle of it).
+    // A box's on_choose over the page counts too, as it does for the hint line (show_page_hint).
+    const UiCallbackState* cb = ui_callback_now();
+    const bool box_over_it    = cb && cb->mod == m && cb->kind == UiCb::box && cb->page_index == j;
+    if (old != value && (g_in_callback || box_over_it) && g_custom_shown.load() == j) notify_slot(slot, slot != g_setting_slot);
+    else if (old != value && g_custom_shown.load() == j) page_later(j, slot, nullptr);   // another thread: at the next tick
     return 1;
 }
 
@@ -6270,6 +6764,28 @@ int pages_set_tile_colors(FH2Mod* m, const char* key, uint32_t background, uint3
     }
     pg.tile_back = background;
     pg.tile_fore = text;
+    return 1;
+}
+
+int pages_set_tile_icon(FH2Mod* m, const char* key, const char* icon) {
+    const std::string path = icon ? icon : "";
+    // as a HUD canvas's pictures (hud_template.cpp): one of the game's texture paths written out, nothing else (the path
+    // goes into A_PauseMenu.xaml, which every player's pause menu uses)
+    const bool form = path.rfind("/ForzaUI;component/Textures/", 0) == 0 && path.size() > 32 && path.compare(path.size() - 4, 4, ".png") == 0 &&
+                      path.size() < 200 && path.find_first_of("{}\"<>&") == std::string::npos;
+    if (!path.empty() && !form) {
+        log_line(m->name, "set_page_tile_icon: not a texture path (/ForzaUI;component/Textures/...png): " + path.substr(0, 60));
+        return 0;
+    }
+    std::scoped_lock lk{g_mu};
+    const int j = page_index(m, key);
+    if (j < 0) return 0;
+    ModPage& pg = g_pages[j];
+    if (pg.tile < 0 || g_tile_page[pg.tile] != j) {
+        log_line(m->name, std::string("set_page_tile_icon: ") + key + " isn't on a tile");
+        return 0;
+    }
+    pg.tile_icon = path;
     return 1;
 }
 
@@ -6290,6 +6806,33 @@ int pages_set_tile_text(FH2Mod* m, const char* key, const char* text) {
 }
 
 int pages_focus(FH2Mod* m, const char* key, const char* name) {
+    // From a box's on_choose over the page: kept, and the page's next button press (custom_page_button) focuses it:
+    // the box is gone by then.
+    if (name && *name && !g_in_callback) {
+        const UiCallbackState* cb = ui_callback_now();
+        std::scoped_lock lk{g_mu};
+        const int j = page_index(m, key);
+        // (a box over the page, or the page's on_open: then the page's XAML is being written; the next press focuses it)
+        const bool open = cb && cb->mod == m && cb->kind == UiCb::page_open && j >= 0 && cb->page_index == j;
+        if (cb && cb->mod == m && (cb->kind == UiCb::box || open) && j >= 0 && cb->page_index == j && (open || j == g_custom_shown.load()) &&
+            (open || focusable_in(g_pages[j].xaml_written, name))) {
+            g_focus_again   = name;
+            g_focus_swallow = true;
+            return 1;
+        }
+    }
+    if (name && *name && !g_in_callback && !ui_callback_now()) {   // another thread: at the next tick, if the page is up
+        int j = -1;
+        bool ok = false;
+        {
+            std::scoped_lock lk{g_mu};
+            j  = page_index(m, key);
+            ok = j >= 0 && j == g_custom_shown.load() && focusable_in(g_pages[j].xaml_written, name);
+        }
+        if (!ok) return 0;
+        page_later(j, -1, name);
+        return 1;
+    }
     if (!name || !*name || !g_in_callback || !g_callback_page) return 0;
     {
         std::scoped_lock lk{g_mu};
@@ -6307,6 +6850,7 @@ int pages_focus(FH2Mod* m, const char* key, const char* name) {
         return 0;
     }
     g_focus_again = name;   // again when the button comes up: a list that has only just shown may not have taken it
+    g_focus_swallow = false;
     return 1;
 }
 
@@ -6599,6 +7143,56 @@ int pages_add_text(FH2Mod* m, const char* name, FH2PageTextFn get, void* user) {
     return 1;
 }
 
+// API: close the pause menu from a page's on_button (back through the flow's sticky check; see write_pause_flow).
+int pages_open_map(FH2Mod* m) {
+    if (playing_online()) {
+        log_line(m->name, "open_map: not while playing online");
+        return 0;
+    }
+    if (!g_wait_hooked) {
+        log_line(m->name, "open_map: the map button's code couldn't be hooked this session");
+        return 0;
+    }
+    g_map_until = GetTickCount() + 5000;
+    g_map_want  = 1;
+    return 1;
+}
+int pages_fast_travel(FH2Mod* m, const float* at) {
+    if (!at || !std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(at[2])) return 0;
+    if (playing_online()) {
+        log_line(m->name, "fast_travel: not while playing online");
+        return 0;
+    }
+    if (!g_wait_hooked || !g_flow_travel || !g_travel_code.load() || !g_sticky_code.load()) {
+        log_line(m->name, "fast_travel: the game's fast travel couldn't be set up this session");
+        return 0;
+    }
+    {
+        std::scoped_lock lk{g_travel_mu};
+        std::memcpy(g_travel_to, at, sizeof g_travel_to);
+    }
+    g_map_until = GetTickCount() + 5000;
+    g_map_want  = 2;
+    log_line(m->name, "fast_travel: to (" + std::to_string(at[0]) + ", " + std::to_string(at[2]) + ")");
+    return 1;
+}
+
+int pages_close_menus(FH2Mod* m) {
+    // only from on_button (not on_slot or on_open: a request from there was left set and closed the menus at a later
+    // press) or a box's on_choose over the page; the request is reset as each of those is called
+    if (!((g_in_on_button && g_in_callback && g_callback_page) || g_box_choosing)) {
+        log_line(m->name, "close_menus: only from a page's on_button or its message box's on_choose");
+        return 0;
+    }
+    if (!g_flow_close || !g_sticky_code.load()) {
+        log_line(m->name, g_flow_close ? "close_menus: the game's code for it isn't as expected this session; the page stays"
+                                       : "close_menus: the pause flow couldn't be changed this session; the page stays");
+        return 0;
+    }
+    g_close_wanted = true;
+    return 1;
+}
+
 void pages_text_changed(FH2Mod* m, const char* name, void* page) {
     if (!m || !name) return;
     {
@@ -6796,6 +7390,11 @@ std::string names_text(const std::vector<std::string>& names) {
     return trf("{0} and {1} more", {which + ", " + names[2], std::to_string(names.size() - 3)});
 }
 
+// The language the HUD page was written in (the one mods' text started in), for settings_game_language
+std::mutex g_hud_write_mu;
+std::string g_hud_lang;
+bool g_hud_written = false;
+
 bool write_hud_notice() {
     std::vector<std::string> names, loaded;
     for (const ModEntry& e : g_entries) {
@@ -6968,15 +7567,40 @@ void settings_start(const FH2ModApi* api) {
     }
     if (!mods_page) remove_leftover_file("UI/Scenes/Anthem/A_ModOptions.xaml");
     first_run_cues(g_hub_files, g_settings_tile);
-    if (!write_hud_notice()) remove_leftover_file("UI/Scenes/Anthem/A_Hud.xaml");
+    {
+        std::scoped_lock lk{g_hud_write_mu};
+        g_hud_lang = l10n_language();
+        if (!write_hud_notice()) remove_leftover_file("UI/Scenes/Anthem/A_Hud.xaml");
+        g_hud_written = true;
+    }
     write_title_page();
     slog(std::to_string(n) + " row(s) from mods, " + std::to_string(g_entries.size()) + " mod(s) on the MODS tab" +
          (g_hub_files ? "" : " (not shown)"));
-    if (g_hub_files || g_settings_tile || g_title_page || hud_layer_wants_page()) std::thread(hook_game).detach();
+    if (g_hub_files || g_settings_tile || g_title_page || hud_layer_wants_page()) {
+        set_early_hooks(&early_find_property);
+        std::thread(hook_game).detach();
+    }
     hud_layer_start();
 }
 
 FH2Mod* settings_owner() { return &g_owner_mod; }
+
+// The game picked its text language (l10n.cpp's watch). The HUD page was written before, in the language mods' text
+// started in: in another, it's written again (its notice, and the HUD layer's canvases, made again by their mods:
+// FH2HudCanvas.xaml_again), unless the game has built its HUD page already (then it follows at the next launch).
+void settings_game_language() {
+    std::scoped_lock lk{g_hud_write_mu};
+    const std::string now = l10n_language();
+    if (!g_hud_written || now == g_hud_lang) return;
+    if (!hud_layer_language_again()) {
+        slog("the HUD page was written in " + g_hud_lang + ", and the game had built it before its language (" + now +
+             ") was known: its mods' words on it follow from the next launch");
+        return;
+    }
+    slog("the HUD page was written in " + g_hud_lang + "; the game's language is " + now + ": written again");
+    g_hud_lang = now;
+    if (!write_hud_notice()) remove_leftover_file("UI/Scenes/Anthem/A_Hud.xaml");
+}
 
 // ---- the HUD layer's way in (hud_layer.hpp) -----------------------------------------------------
 namespace {
@@ -7035,6 +7659,15 @@ bool settings_play_sound_unchecked(uintptr_t base, const char* name, uint32_t* c
 }
 bool settings_balanced(const std::string& xml, std::string& why) { return balanced_xml(xml, why); }
 std::string settings_read_ui(const char* name) { return read_ui(name); }
+// The game's thread held for the platform's checks (here) and then the HUD layer's (hud_layer.cpp) shares one end, set
+// by the first hold: the two together are at most `ms`, not one after the other (up to 30 s).
+uint64_t settings_hold_until(uint32_t ms) {
+    static std::atomic<uint64_t> until{0};
+    uint64_t none = 0;
+    until.compare_exchange_strong(none, GetTickCount64() + ms);
+    return until.load();
+}
+
 int settings_properties_state() { return g_props_state.load(); }
 
 } // namespace fh2platform
