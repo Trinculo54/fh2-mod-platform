@@ -360,6 +360,12 @@
  * New in 2.9.3: the COMMUNITY tab's FORZA HUB tile handler game+0xDBE2D0 (a mod's page takes the
  * tile), and the free-roam stateflow's States::WaitForPause update, the vtable slot
  * game+0x2D2F6F8 +0x70 (open_map, fast_travel and close_menus, every session the map button's code
- * matches). */
+ * matches).
+ *
+ * New in 2.9.4, for the Modded category (when the game reads a database with it), the four sites that format the
+ * category filter of pages opened on one category, at game+0x910F82, 0xCA57E3, 0xCCA885 and 0xCCA961, and
+ * the CAR TYPE filter's check of its entries at game+0xC967DB and its test of a car at game+0xDB115D;
+ * and for car packs' wheel spacers (when the game reads a database with them), the game's SQLite
+ * sqlite3Prepare at game+0x3CDC0 and two places in the car build, game+0x10567FB and 0x1058645. */
 
 #endif /* FH2GAME_H */

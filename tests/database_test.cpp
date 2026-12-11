@@ -10,6 +10,7 @@
 // mediaoverride\Stripped\gamedbRC.slt, and check what the game would read.
 #include <windows.h>
 
+#include "../src/garage_cameras.hpp"
 #include "sqlite3.h"
 
 #include <algorithm>
@@ -855,7 +856,7 @@ static void car_ids() {
     CHECK(has(listed(names), "65280\tTest car\n"));
     fs::remove(names);
     c.launch();
-    CHECK(has(c.log, "database: fh2-mods\\platform-db-layer-strings.txt doesn't have the keys of the car names this folder's "
+    CHECK(has(c.log, "database: fh2-mods\\platform-db-layer-strings.txt doesn't have the keys of the names this folder's "
                      "database gives as text, so it's built again"));
     CHECK(!has(c.log, "reusing this folder's database") && has(listed(names), "65280\tTest car\n"));
 
@@ -900,6 +901,391 @@ static void car_ids() {
     CHECK(has(slurp(title), "The car packs in fh2-cars aren't read this time.") &&
           has(slurp(title), "Extra Options can't read its FH2_ExtraOptions.ini, so it doesn't start."));
     CHECK(has(listed(missing), "MORE_Pack01\t3600\n"));
+}
+
+// A pack that gives an upgrade level's and an upgrade category's name and description as text (a race gearbox by
+// gear count, a wheel spacer category): each becomes a key in Upgrades.str or UpgradeTypes.str, as a car's name does
+// in Data_Car.str, since the game shows database text only by string-table keys. The same text gets one key.
+static void upgrade_names() {
+    Case c{"upgrade-names"};
+    fs::create_directories(c.dir / "data" / "titles" / "1A96545B" / "tmp" / "Turn10Temp.scratch");
+    const fs::path media = c.dir / "data" / "titles" / "1A96545B" / "tmp" / "fh2-platform" / "media";
+    const fs::path layer = media / "Stripped" / "gamedbRC.slt";
+    const fs::path names = c.dir / "fh2-mods" / "platform-db-layer-strings.txt";
+    // the game's string tables, when the test folder has them (run_platform_test.sh), so the tables are written
+    const fs::path zip    = "FH2\\Mount\\media\\Stripped\\StringTables\\EN.zip";
+    const bool has_tables = present(zip);
+    if (has_tables) CopyFileW(zip.c_str(), (c.dir / "FH2" / "Mount" / "media" / "Stripped" / "StringTables" / "EN.zip").c_str(), FALSE);
+    const fs::path pack = c.dir / "fh2-cars" / "names-pack";
+    fs::create_directories(pack / "media");
+    std::ofstream{pack / "pack.ini"} << "[pack]\nname = Names pack\n\n[car NAME_Pack01]\nname = Names car\n";
+    std::ofstream{pack / "NAME_Pack01.sql"}
+        << "CREATE TEMP TABLE pc AS SELECT * FROM Data_Car WHERE Id = 441;\n"
+           "UPDATE pc SET Id = {car:NAME_Pack01}, MediaName = 'NAME_Pack01', DisplayName = 'Names car';\n"
+           "INSERT INTO Data_Car SELECT * FROM pc; DROP TABLE pc;\n"
+           "INSERT OR IGNORE INTO Upgrades (id, TypeId, IsException, Name, Level, Description, IconPath, ImagePath) "
+           "SELECT 294, TypeId, IsException, 'Race 7-Speed Transmission', 7, 'A race gearbox with seven gears.', IconPath, ImagePath "
+           "FROM Upgrades WHERE TypeId = '15' AND Level = 3;\n"
+           "INSERT OR IGNORE INTO Upgrades (id, TypeId, IsException, Name, Level, Description, IconPath, ImagePath) "
+           "SELECT 295, TypeId, IsException, 'Race 8-Speed Transmission', 8, 'A race gearbox with seven gears.', IconPath, ImagePath "
+           "FROM Upgrades WHERE TypeId = '15' AND Level = 3;\n"
+           "INSERT OR IGNORE INTO UpgradeTypes (id, PartEnum, AreaId, IsException, DisplayOrder, EverymanUpgradeDisplayOrder, Name, "
+           "Description, IconPath, ImagePath) SELECT 90, 26, AreaId, IsException, 9, -1, 'Front Track Width', "
+           "'Wheel spacers for the front axle.', IconPath, ImagePath FROM UpgradeTypes WHERE id = 22;\n";
+    c.launch();
+    CHECK(!has(c.log, "FAILED"));
+    // Upgrades.str's references start 0x7091, UpgradeTypes.str's 0xF0AF; the new keys go from 0xFF00 in each
+    CHECK(q(layer, "SELECT Name FROM Upgrades WHERE id = 294") == "_&1888616192" &&
+          q(layer, "SELECT Description FROM Upgrades WHERE id = 294") == "_&1888616193");
+    CHECK(q(layer, "SELECT Name FROM Upgrades WHERE id = 295") == "_&1888616194" &&
+          q(layer, "SELECT Description FROM Upgrades WHERE id = 295") == "_&1888616193");   // the same text: the same key
+    CHECK(q(layer, "SELECT Name FROM UpgradeTypes WHERE id = 90") == "_&4038065920" &&
+          q(layer, "SELECT Description FROM UpgradeTypes WHERE id = 90") == "_&4038065921");
+    CHECK(q(layer, "SELECT count(*) FROM Upgrades WHERE substr(Name, 1, 2) <> '_&' OR substr(Description, 1, 2) <> '_&'") == "0");
+    CHECK(has(c.log, "database: 1 car name(s) given as text get Data_Car.str keys 0xFF00-0xFF00"));
+    CHECK(has(c.log, "database: 3 upgrade name(s) and description(s) given as text get Upgrades.str keys 0xFF00-0xFF02"));
+    CHECK(has(c.log, "database: 2 upgrade category name(s) and description(s) given as text get UpgradeTypes.str keys 0xFF00-0xFF01"));
+    CHECK(has(listed(names), "65280\tNames car\n") && has(listed(names), "upgrades.str/65280\tRace 7-Speed Transmission\n") &&
+          has(listed(names), "upgrades.str/65282\tRace 8-Speed Transmission\n") &&
+          has(listed(names), "upgradetypes.str/65281\tWheel spacers for the front axle.\n"));
+    if (has_tables) {
+        // the tables are written with the keys' text (UTF-16), in the folder's own layer
+        const auto table = [&](const char* name) {
+            std::error_code ec;
+            for (const auto& e : fs::recursive_directory_iterator(media, ec))
+                if (e.path().filename() == name) return slurp(e.path());
+            return std::string{};
+        };
+        const auto wide = [](const char* s) {
+            std::string out;
+            for (; *s; ++s) out += *s, out += '\0';
+            return out;
+        };
+        CHECK(has(c.log, "wrote Upgrades.str for ") && has(c.log, "3 names added"));
+        CHECK(has(c.log, "wrote UpgradeTypes.str for ") && has(c.log, "2 names added"));
+        CHECK(table("Upgrades.str").find(wide("Race 7-Speed Transmission")) != std::string::npos);
+        CHECK(table("Upgrades.str").find(wide("Race Transmission")) != std::string::npos);   // the game's own still there
+        CHECK(table("UpgradeTypes.str").find(wide("Front Track Width")) != std::string::npos);
+        CHECK(table("Data_Car.str").find(wide("Names car")) != std::string::npos);
+    }
+
+    // The same again: the database is reused, with its keys.
+    c.launch();
+    CHECK(has(c.log, "database: same changes as last launch, reusing this folder's database on the temp drive"));
+    CHECK(q(layer, "SELECT Name FROM Upgrades WHERE id = 294") == "_&1888616192");
+
+    // The keys' record gone: the database is built again, not reused with names no string table has.
+    fs::remove(names);
+    c.launch();
+    CHECK(!has(c.log, "reusing this folder's database") && has(listed(names), "upgrades.str/65280\tRace 7-Speed Transmission\n"));
+
+    // The pack gone: the rows and the tables' keys go with it.
+    std::error_code ec;
+    fs::remove_all(pack, ec);
+    c.launch();
+    CHECK(!present(names) && !present(layer));
+    if (has_tables) CHECK(has(c.log, "removed Upgrades.str overrides") && has(c.log, "removed UpgradeTypes.str overrides"));
+}
+
+// A pack that gives its cars cameras for the pictures the game renders of them for MY CARS (pack.ini's
+// garage_camera_big and garage_camera_small): once the cars have their Ids, their lines are in a copy of the game's
+// ThumbnailCamSettings.xml in the folder's own layer, which the game reads ahead of its own.
+static void pack_cameras() {
+    Case c{"garage-cameras"};
+    fs::create_directories(c.dir / "data" / "titles" / "1A96545B" / "tmp" / "Turn10Temp.scratch");
+    const fs::path media = c.dir / "data" / "titles" / "1A96545B" / "tmp" / "fh2-platform" / "media";
+    const fs::path cams = media / "ThumbnailCamSettings.xml", game = c.dir / "FH2" / "Mount" / "media" / "ThumbnailCamSettings.xml";
+    const std::string usual = "  <Thumb ordinal=\"-1\" size=\"big\" posx=\"5.691259\" posy=\"0.714395\" posz=\"-6.314502\" facex=\"-0.649602\" "
+                              "facey=\"0.028570\" facez=\"0.759737\" fov=\"18.681919\" roll=\"0.000000\"/>\r\n"
+                              "  <Thumb ordinal=\"441\" size=\"small\" posx=\"10.195738\" posy=\"0.446348\" posz=\"3.172843\" facex=\"-0.945910\" "
+                              "facey=\"0.041978\" facez=\"-0.321702\" fov=\"11.680755\" roll=\"-0.217202\"/>\r\n";
+    const std::string list = "\r\n<Thumbnails>\r\n" + usual + "</Thumbnails>";
+    std::ofstream{game, std::ios::binary} << list;
+    const fs::path pack = c.dir / "fh2-cars" / "cams-pack";
+    fs::create_directories(pack / "media");
+    const auto write_pack = [&](const char* second_small) {
+        std::ofstream{pack / "pack.ini"} << "[pack]\nname = Cameras pack\n\n[car CAM_Pack01]\nname = Tall car\n"
+                                            "garage_camera_big = 8.520548 1.213333 -10.089935 -0.649602 0.028570 0.759737 18.681919 0.000000\n"
+                                            "garage_camera_small = 18.296740 0.873655 6.145670 -0.945910 0.041978 -0.321702 11.680755 -0.217202\n"
+                                            "\n[car CAM_Pack02]\nname = Long car\n"
+                                            "garage_camera_big = 14.060672, 1.670001, -15.410594, -0.649602, 0.028570, 0.759737, 18.681919, 0\n"
+                                            "garage_camera_small = " << second_small << "\n";
+    };
+    write_pack("23.8 1.08 7.27 -0.94591");   // four numbers: no camera
+    std::ofstream{pack / "CAM_Pack.sql"}
+        << "CREATE TEMP TABLE pc AS SELECT * FROM Data_Car WHERE Id = 441;\n"
+           "UPDATE pc SET Id = {car:CAM_Pack01}, MediaName = 'CAM_Pack01', DisplayName = 'Tall car';\n"
+           "INSERT INTO Data_Car SELECT * FROM pc;\n"
+           "UPDATE pc SET Id = {car:CAM_Pack02}, MediaName = 'CAM_Pack02', DisplayName = 'Long car';\n"
+           "INSERT INTO Data_Car SELECT * FROM pc; DROP TABLE pc;\n";
+    c.launch();
+    CHECK(!has(c.log, "FAILED") && !has(c.log, "left out"));
+    CHECK(has(c.log, "database: CAM_Pack01 is car 3000 from now on") && has(c.log, "database: CAM_Pack02 is car 3001 from now on"));
+    const garage_cameras::Entry tall_big{3000, true, {8.520548, 1.213333, -10.089935, -0.649602, 0.02857, 0.759737, 18.681919, 0.0}};
+    const garage_cameras::Entry tall_small{3000, false, {18.29674, 0.873655, 6.14567, -0.94591, 0.041978, -0.321702, 11.680755, -0.217202}};
+    const garage_cameras::Entry long_big{3001, true, {14.060672, 1.670001, -15.410594, -0.649602, 0.02857, 0.759737, 18.681919, 0.0}};
+    const garage_cameras::Entry long_small{3001, false, {23.804348, 1.080722, 7.278101, -0.94591, 0.041978, -0.321702, 11.680755, -0.217202}};
+    const auto lines = [](std::initializer_list<garage_cameras::Entry> es) {
+        std::string s;
+        for (const auto& e : es) s += garage_cameras::line(e) + "\r\n";
+        return s;
+    };
+    // the game's own lines as they were, then the pack's: the second car's small picture keeps the game's usual camera
+    CHECK(slurp(cams) == "\r\n<Thumbnails>\r\n" + usual + lines({tall_big, tall_small, long_big}) + "</Thumbnails>");
+    CHECK(has(c.log, "car packs: cams-pack: CAM_Pack02's garage_camera_small isn't eight numbers a camera can have"));
+    CHECK(has(c.log, "ThumbnailCamSettings.xml from ") && has(c.log, " with garage cameras for 2 pack car(s)"));
+    CHECK(has(c.log, "car packs:   cams-pack: CAM_Pack01 (car 3000), both pictures") &&
+          has(c.log, "car packs:   cams-pack: CAM_Pack02 (car 3001), the big picture"));
+    CHECK(slurp(game) == list);   // the game's own file is never written
+
+    // The same again: nothing is written. (The database is reused; the cameras are looked at all the same.)
+    c.launch();
+    CHECK(has(c.log, "ThumbnailCamSettings.xml unchanged (garage cameras for 2 pack car(s))"));
+
+    // The pack's cameras changed and nothing else: the list is written again, though the database is the same.
+    write_pack("23.804348 1.080722 7.278101 -0.945910 0.041978 -0.321702 11.680755 -0.217202");
+    c.launch();
+    CHECK(has(c.log, "reusing this folder's database") && has(c.log, " with garage cameras for 2 pack car(s)"));
+    CHECK(has(c.log, "car packs:   cams-pack: CAM_Pack02 (car 3001), both pictures"));
+    const std::string both = "\r\n<Thumbnails>\r\n" + usual + lines({tall_big, tall_small, long_big, long_small}) + "</Thumbnails>";
+    CHECK(slurp(cams) == both);
+
+    // A list in the layer the platform didn't write (a mod's set_file): left as it is, and said.
+    std::ofstream{cams, std::ios::binary} << list;
+    c.launch();
+    CHECK(has(c.log, "ThumbnailCamSettings.xml as it is: the platform didn't write it") && slurp(cams) == list);
+    std::error_code ec;
+    fs::remove(cams, ec);
+    c.launch();
+    CHECK(slurp(cams) == both);
+
+    // The game's list unreadable: nothing of the platform's is left for the game to read in its place.
+    std::ofstream{game, std::ios::binary} << "<Thumbnails>\r\n" + usual;
+    c.launch();
+    CHECK(has(c.log, "couldn't read the game's ThumbnailCamSettings.xml") && !present(cams));
+    std::ofstream{game, std::ios::binary} << list;
+    c.launch();
+    CHECK(slurp(cams) == both);
+
+    // The pack gone: the platform's list goes with it.
+    fs::remove_all(pack, ec);
+    c.launch();
+    CHECK(!present(cams) && has(c.log, "removed the platform's ThumbnailCamSettings.xml"));
+}
+
+// The same with Extra Options: the list goes to eo-media, which the game reads ahead of everything, and stays there
+// through the clean-up of that folder at each start.
+static void pack_cameras_eo() {
+    Case c{"garage-cameras-eo"};
+    const fs::path ini = "FH2_ExtraOptions.ini";
+    std::ofstream{ini} << "[Global]\r\nEnabled=1\r\n[Files]\r\nEnableMediaOverrides=1\r\n";
+    const fs::path tmp = c.dir / "data" / "titles" / "1A96545B" / "tmp", mount = c.dir / "FH2" / "Mount";
+    const fs::path cams = tmp / "fh2-platform" / "eo-media" / "ThumbnailCamSettings.xml";
+    fs::create_directories(tmp / "Turn10Temp.scratch");
+    std::ofstream{mount / "media" / "zipmanifest.xml", std::ios::binary} << "<ZipFiles>\r\n</ZipFiles>\r\n";
+    const std::string usual = "  <Thumb ordinal=\"-1\" size=\"big\" posx=\"5.691259\" posy=\"0.714395\" posz=\"-6.314502\" facex=\"-0.649602\" "
+                              "facey=\"0.028570\" facez=\"0.759737\" fov=\"18.681919\" roll=\"0.000000\"/>\r\n";
+    const std::string list = "\r\n<Thumbnails>\r\n" + usual + "</Thumbnails>";
+    std::ofstream{mount / "media" / "ThumbnailCamSettings.xml", std::ios::binary} << list;
+    const fs::path pack = c.dir / "fh2-cars" / "cams-pack";
+    fs::create_directories(pack / "media" / "cars");
+    std::ofstream{pack / "media" / "cars" / "CAM_Pack01.zip", std::ios::binary} << std::string("PK\x05\x06", 4) + std::string(18, '\0');
+    const auto write_pack = [&](bool with_cameras) {
+        std::ofstream{pack / "pack.ini"} << "[pack]\nname = Cameras pack\n\n[car CAM_Pack01]\nname = Tall car\n"
+                                         << (with_cameras ? "garage_camera_big = 8.520548 1.213333 -10.089935 -0.649602 0.028570 0.759737 18.681919 0.000000\n"
+                                                            "garage_camera_small = 18.296740 0.873655 6.145670 -0.945910 0.041978 -0.321702 11.680755 -0.217202\n"
+                                                          : "");
+    };
+    write_pack(true);
+    std::ofstream{pack / "CAM_Pack01.sql"}
+        << "CREATE TEMP TABLE pc AS SELECT * FROM Data_Car WHERE Id = 441;\n"
+           "UPDATE pc SET Id = {car:CAM_Pack01}, MediaName = 'CAM_Pack01', DisplayName = 'Tall car';\n"
+           "INSERT INTO Data_Car SELECT * FROM pc; DROP TABLE pc;\n";
+    c.launch(L"eo");
+    CHECK(!has(c.log, "FAILED"));
+    CHECK(has(c.log, "car packs: 1 pack(s) in fh2-cars are read with Extra Options loaded"));
+    const garage_cameras::Entry big{3000, true, {8.520548, 1.213333, -10.089935, -0.649602, 0.02857, 0.759737, 18.681919, 0.0}};
+    const garage_cameras::Entry small{3000, false, {18.29674, 0.873655, 6.14567, -0.94591, 0.041978, -0.321702, 11.680755, -0.217202}};
+    const std::string merged = "\r\n<Thumbnails>\r\n" + usual + garage_cameras::line(big) + "\r\n" + garage_cameras::line(small) + "\r\n</Thumbnails>";
+    CHECK(slurp(cams) == merged);
+    CHECK(has(c.log, "eo-media\\ThumbnailCamSettings.xml from ") && has(c.log, " with garage cameras for 1 pack car(s)"));
+    CHECK(has(c.log, "car packs:   cams-pack: CAM_Pack01 (car 3000), both pictures"));
+    // written before the platform says its first write is done, which is what the game's database waits for
+    CHECK(c.log.find(" with garage cameras for 1 pack car(s)") < c.log.find("the platform's first write is done"));
+
+    // Again: the folder's clean-up leaves the list, and it isn't written again.
+    c.launch(L"eo");
+    CHECK(!has(c.log, "removed ThumbnailCamSettings.xml") && has(c.log, "ThumbnailCamSettings.xml unchanged (garage cameras for 1 pack car(s))"));
+    CHECK(slurp(cams) == merged);
+
+    // A file of another's there under that name: eo-media is the platform's alone, so it's replaced.
+    std::ofstream{cams, std::ios::binary} << list;
+    c.launch(L"eo");
+    CHECK(slurp(cams) == merged);
+
+    // The pack without cameras: the list goes, and the game reads its own.
+    write_pack(false);
+    c.launch(L"eo");
+    CHECK(!present(cams) && has(c.log, "removed the platform's ThumbnailCamSettings.xml"));
+    DeleteFileW(ini.c_str());
+}
+
+// A pack whose car is of a maker the game hasn't got (a Chevron, say): the maker's row, with its name as text where the
+// platform says it makes keys of them, and the car put under it. The name gets a key in List_CarMake.str, the car's
+// maker name takes its maker's reference, as every car of the game's has it, and so does a car of the game's own
+// whose maker name was written as text.
+static void maker_names() {
+    Case c{"maker-names"};
+    fs::create_directories(c.dir / "data" / "titles" / "1A96545B" / "tmp" / "Turn10Temp.scratch");
+    const fs::path media = c.dir / "data" / "titles" / "1A96545B" / "tmp" / "fh2-platform" / "media";
+    const fs::path layer = media / "Stripped" / "gamedbRC.slt";
+    const fs::path stock = c.dir / "FH2" / "Mount" / "media" / "Stripped" / "gamedbRC.slt";
+    const fs::path names = c.dir / "fh2-mods" / "platform-db-layer-strings.txt";
+    const fs::path zip    = "FH2\\Mount\\media\\Stripped\\StringTables\\EN.zip";
+    const bool has_tables = present(zip);
+    if (has_tables) CopyFileW(zip.c_str(), (c.dir / "FH2" / "Mount" / "media" / "Stripped" / "StringTables" / "EN.zip").c_str(), FALSE);
+    const fs::path pack = c.dir / "fh2-cars" / "makers-pack";
+    fs::create_directories(pack / "media");
+    std::ofstream{pack / "pack.ini"} << "[pack]\nname = Makers pack\n\n[car MAKE_Pack01]\nname = Makers car\n";
+    std::ofstream{pack / "MAKE_Pack01.sql"}
+        << "CREATE TABLE IF NOT EXISTS Platform_Features (Name TEXT PRIMARY KEY);\n"
+           "CREATE TEMP TABLE pc AS SELECT * FROM Data_Car WHERE Id = 441;\n"
+           "UPDATE pc SET Id = {car:MAKE_Pack01}, MediaName = 'MAKE_Pack01', DisplayName = 'Makers car';\n"
+           "INSERT INTO Data_Car SELECT * FROM pc; DROP TABLE pc;\n"
+           // the maker only where the platform will give its name a key, and the car under it only where the row is
+           "INSERT OR IGNORE INTO List_CarMake (ID, DisplayName, ManufacturerCode, CountryID, IconPath, IconPathLarge, IconPathBase, "
+           "Profile) SELECT 192, 'Chevron', 'CHV', 9, 'game:\\Media\\Stripped\\RC1\\Manu_Logo_CHV.swatchbin', "
+           "'game:\\Media\\Stripped\\RC1\\L_Manu_Logo_CHV.swatchbin', 'CHV', 'Chevron' "
+           "WHERE EXISTS (SELECT 1 FROM Platform_Features WHERE Name = 'maker names as text');\n"
+           "UPDATE Data_Car SET MakeID = 192, MakeName = 'Chevron', CountryID = 9, RegionID = 2 WHERE Id = {car:MAKE_Pack01} "
+           "AND EXISTS (SELECT 1 FROM List_CarMake WHERE ID = 192 AND ManufacturerCode = 'CHV');\n"
+           // one of the game's own cars with its maker's name written out
+           "UPDATE Data_Car SET MakeName = 'A name as text' WHERE Id = 441;\n";
+    c.launch();
+    CHECK(!has(c.log, "FAILED") && !has(c.log, "left out"));
+    CHECK(has(c.log, "[car pack makers-pack] database: MAKE_Pack01 is car 3000 from now on"));
+    // List_CarMake.str's references start 0x3323; the new key is 0xFF00, one for the name and the profile (the same text)
+    CHECK(q(layer, "SELECT DisplayName || ' ' || Profile || ' ' || ManufacturerCode || ' ' || CountryID FROM List_CarMake WHERE ID = 192") ==
+          "_&857997056 _&857997056 CHV 9");
+    CHECK(q(layer, "SELECT MakeID || ' ' || MakeName FROM Data_Car WHERE MediaName = 'MAKE_Pack01'") == "192 _&857997056");
+    CHECK(q(layer, "SELECT MakeName FROM Data_Car WHERE Id = 441") == q(stock, "SELECT MakeName FROM Data_Car WHERE Id = 441") &&
+          q(layer, "SELECT substr(MakeName, 1, 2) FROM Data_Car WHERE Id = 441") == "_&");
+    // every car's maker name is its maker's, as in the game's own database
+    CHECK(q(layer, "SELECT count(*) FROM Data_Car c JOIN List_CarMake m ON m.ID = c.MakeID WHERE c.MakeName <> m.DisplayName") == "0");
+    CHECK(has(c.log, "database: 1 maker name(s) and profile(s) given as text get List_CarMake.str keys 0xFF00-0xFF00"));
+    CHECK(has(c.log, "database: 2 car(s) whose maker name was given as text have their maker's (List_CarMake's) name"));
+    CHECK(has(listed(names), "list_carmake.str/65280\tChevron\n"));
+    if (has_tables) {
+        const auto table = [&](const char* name) {
+            std::error_code ec;
+            for (const auto& e : fs::recursive_directory_iterator(media, ec))
+                if (e.path().filename() == name) return slurp(e.path());
+            return std::string{};
+        };
+        const auto wide = [](const char* s) {
+            std::string out;
+            for (; *s; ++s) out += *s, out += '\0';
+            return out;
+        };
+        CHECK(has(c.log, "wrote List_CarMake.str for ") && has(c.log, "1 names added"));
+        CHECK(table("List_CarMake.str").find(wide("Chevron")) != std::string::npos);
+        CHECK(table("List_CarMake.str").find(wide("Ford")) != std::string::npos);   // the game's own still there
+    }
+    CHECK(q(layer, "SELECT count(*) FROM Platform_Features WHERE Name = 'maker names as text'") == "1");
+
+    // The same again: the database is reused, with its maker and the key.
+    c.launch();
+    CHECK(has(c.log, "database: same changes as last launch, reusing this folder's database on the temp drive"));
+    CHECK(q(layer, "SELECT DisplayName FROM List_CarMake WHERE ID = 192") == "_&857997056");
+}
+
+// A pack that gives its car wheel spacers, and one of the game's own cars too: rows in the two tables the platform
+// makes for them before any SQL runs (src/spacers.hpp). The database gets the game's kind of rows for them, the
+// options by car for the platform's hooks, and their names as string-table keys, like any name given as text.
+static void spacers() {
+    Case c{"spacers"};
+    fs::create_directories(c.dir / "data" / "titles" / "1A96545B" / "tmp" / "Turn10Temp.scratch");
+    const fs::path media = c.dir / "data" / "titles" / "1A96545B" / "tmp" / "fh2-platform" / "media";
+    const fs::path layer = media / "Stripped" / "gamedbRC.slt";
+    const fs::path zip    = "FH2\\Mount\\media\\Stripped\\StringTables\\EN.zip";
+    const bool has_tables = present(zip);
+    if (has_tables) CopyFileW(zip.c_str(), (c.dir / "FH2" / "Mount" / "media" / "Stripped" / "StringTables" / "EN.zip").c_str(), FALSE);
+    const fs::path pack = c.dir / "fh2-cars" / "spacers-pack";
+    fs::create_directories(pack / "media");
+    std::ofstream{pack / "pack.ini"} << "[pack]\nname = Spacers pack\n\n[car SPC_Pack01]\nname = Spacers car\n";
+    std::ofstream{pack / "SPC_Pack01.sql"}
+        // as a pack made for older platforms too begins: the tables made where there are none, which is no error here
+        << "CREATE TABLE IF NOT EXISTS Platform_Features (Name TEXT PRIMARY KEY);\n"
+           "CREATE TABLE IF NOT EXISTS List_UpgradeCarBodyTrackSpacingFront (Id INTEGER PRIMARY KEY, CarBodyId INT, Spacing REAL, "
+           "IsStock INT, Level INT, Price INT);\n"
+           "CREATE TEMP TABLE pc AS SELECT * FROM Data_Car WHERE Id = 441;\n"
+           "UPDATE pc SET Id = {car:SPC_Pack01}, MediaName = 'SPC_Pack01', DisplayName = 'Spacers car';\n"
+           "INSERT INTO Data_Car SELECT * FROM pc; DROP TABLE pc;\n"
+           "INSERT INTO List_UpgradeCarBody (Id, Ordinal, Level, CarBodyID, IsStock, ManufacturerID, MassDiff, Price, RequiresGraphics) "
+           "VALUES ({car:SPC_Pack01} * 1000, {car:SPC_Pack01}, 0, {car:SPC_Pack01} * 1000, 1, 0, 0.0, 0, 1);\n"
+           "INSERT INTO List_UpgradeEngine (Id, Ordinal, Level, EngineID, IsStock, ManufacturerID, Price, MassDiff, WeightDistDiff, "
+           "DragScale, WindInstabilityScale) VALUES ({car:SPC_Pack01} * 1000, {car:SPC_Pack01}, 0, 1, 1, 0, 0, 0.0, 0.0, 1.0, 1.0);\n"
+           "INSERT INTO List_UpgradeCarBodyTrackSpacingFront (Id, CarBodyId, Spacing, IsStock, Level, Price) VALUES "
+           "({car:SPC_Pack01} * 1000, {car:SPC_Pack01} * 1000, 0.0, 1, 0, 0), "
+           "({car:SPC_Pack01} * 1000 + 501, {car:SPC_Pack01} * 1000, 0.02, 0, 1, 100), "
+           "({car:SPC_Pack01} * 1000 + 502, {car:SPC_Pack01} * 1000, 0.03, 0, 2, 200);\n"
+           "INSERT INTO List_UpgradeCarBodyTrackSpacingRear (Id, CarBodyId, Spacing, IsStock, Level, Price) VALUES "
+           "({car:SPC_Pack01} * 1000 + 501, {car:SPC_Pack01} * 1000, 0.035, 0, 1, 100);\n"
+           // a statement without the car's Id runs on the copy the Ids are planned on too: the tables are there as well
+           "INSERT INTO List_UpgradeCarBodyTrackSpacingRear (Id, CarBodyId, Spacing, IsStock, Level, Price) VALUES (441501, 441000, 0.03, 0, 1, 150);\n";
+    c.launch();
+    CHECK(!has(c.log, "FAILED") && !has(c.log, "left out"));
+    CHECK(has(c.log, "[car pack spacers-pack] database: SPC_Pack01 is car 3000 from now on"));
+    CHECK(has(c.log, "database: wheel spacers for 2 car(s), as parts under Tires & Rims (1 at the front, 2 at the rear)"));
+    // the options by car, for the hooks: the pack car's three at the front and two at the rear (its own body's row
+    // made there), and car 441's two at the rear
+    CHECK(q(layer, "SELECT group_concat(PartId || ':' || PartEnum || ':' || Level || ':' || Price || ':' || Metres, ' ') FROM "
+                   "(SELECT * FROM Platform_WheelSpacers ORDER BY PartId)") ==
+          "1503000000:22:0:0:0.0 1503000501:22:1:100:0.02 1503000502:22:2:200:0.03 1600441501:42:1:150:0.03 1603000501:42:1:100:0.035 "
+          "1650000441:42:0:0:0.0 1650003000:42:0:0:0.0");
+    // the game's kind of rows: a part each in the two slots' tables, a category each, and an option name per Level
+    CHECK(q(layer, "SELECT count(*) FROM List_UpgradeEngineRestrictorPlate WHERE Id >= 1500000000 AND EngineID = -1") == "3" &&
+          q(layer, "SELECT count(*) FROM List_UpgradeMotorParts WHERE Id >= 1600000000 AND MotorID = -1") == "4");
+    CHECK(q(layer, "SELECT group_concat(PartEnum || ':' || AreaId || ':' || DisplayOrder || ':' || Name || ':' || Description, ' ') FROM "
+                   "(SELECT * FROM UpgradeTypes WHERE IsException = 1 AND PartEnum IN (22, 42) ORDER BY PartEnum)") ==
+          "22:4:7:_&4038065920:_&4038065921 42:4:8:_&4038065922:_&4038065923");
+    const std::string front = q(layer, "SELECT id FROM UpgradeTypes WHERE PartEnum = 22 AND IsException = 1");
+    const std::string rear  = q(layer, "SELECT id FROM UpgradeTypes WHERE PartEnum = 42 AND IsException = 1");
+    // the same name at both ends is one key; each end's descriptions are its own
+    CHECK(q(layer, ("SELECT group_concat(Level || ':' || Name || ':' || Description, ' ') FROM (SELECT * FROM Upgrades WHERE TypeId = '" + front +
+                    "' AND IsException = 1 ORDER BY Level)").c_str()) ==
+          "0:_&1888616192:_&1888616193 1:_&1888616194:_&1888616195 2:_&1888616196:_&1888616197");
+    CHECK(q(layer, ("SELECT group_concat(Level || ':' || Name || ':' || Description, ' ') FROM (SELECT * FROM Upgrades WHERE TypeId = '" + rear +
+                    "' AND IsException = 1 ORDER BY Level)").c_str()) ==
+          "0:_&1888616192:_&1888616198 1:_&1888616194:_&1888616199");
+    CHECK(has(c.log, "database: 8 upgrade name(s) and description(s) given as text get Upgrades.str keys 0xFF00-0xFF07"));
+    CHECK(has(c.log, "database: 4 upgrade category name(s) and description(s) given as text get UpgradeTypes.str keys 0xFF00-0xFF03"));
+    if (has_tables) {
+        const auto table = [&](const char* name) {
+            std::error_code ec;
+            for (const auto& e : fs::recursive_directory_iterator(media, ec))
+                if (e.path().filename() == name) return slurp(e.path());
+            return std::string{};
+        };
+        const auto wide = [](const char* s) {
+            std::string out;
+            for (; *s; ++s) out += *s, out += '\0';
+            return out;
+        };
+        CHECK(table("UpgradeTypes.str").find(wide("Front Track Width")) != std::string::npos &&
+              table("UpgradeTypes.str").find(wide("Rear Track Width")) != std::string::npos);
+        CHECK(table("Upgrades.str").find(wide("Sport Wheel Spacers")) != std::string::npos &&
+              table("Upgrades.str").find(wide("The rear wheels where the factory put them.")) != std::string::npos);
+    }
+    // what a pack's SQL can ask before it relies on either
+    CHECK(q(layer, "SELECT group_concat(Name, ', ') FROM (SELECT Name FROM Platform_Features ORDER BY Name)") == "maker names as text, upgrade names as text, wheel spacers");
+    // No game here, so no hooks: the platform says nothing of them.
+    CHECK(!has(c.log, "[Wheel spacers]"));
+
+    // The same again: the database is reused, with its rows.
+    c.launch();
+    CHECK(has(c.log, "database: same changes as last launch, reusing this folder's database on the temp drive"));
+    CHECK(q(layer, "SELECT count(*) FROM Platform_WheelSpacers") == "7");
 }
 
 // A mod that replaces zipmanifest.xml with set_file: its own without a car pack zip, as before; refused while the
@@ -1092,6 +1478,53 @@ static void eo_packs() {
     c.launch();
     CHECK(!present(outcome) && present(tmp / "fh2-platform" / "media" / "zipmanifest.xml"));
     CHECK(q(tmp / "fh2-platform" / "media" / "Stripped" / "gamedbRC.slt", "SELECT count(*) FROM Data_Car WHERE MediaName = 'A_Pack01'") == "1");
+    DeleteFileW(ini.c_str());
+}
+
+// Wheel spacers with Extra Options loaded, where the packs' cars are in eo-media's database: the spacers are made in
+// that one, which the game reads, and not in mediaoverride's, which has no pack's car.
+static void spacers_eo() {
+    Case c{"spacers-eo"};
+    const fs::path ini = "FH2_ExtraOptions.ini";
+    std::ofstream{ini} << "[Global]\r\nEnabled=1\r\n[Files]\r\nEnableMediaOverrides=1\r\n";
+    const fs::path tmp = c.dir / "data" / "titles" / "1A96545B" / "tmp", mount = c.dir / "FH2" / "Mount";
+    const fs::path eo_db = tmp / "fh2-platform" / "eo-media" / "Stripped" / "gamedbRC.slt";
+    fs::create_directories(tmp / "Turn10Temp.scratch");
+    std::ofstream{mount / "media" / "zipmanifest.xml", std::ios::binary} << "<ZipFiles>\r\n</ZipFiles>\r\n";
+    const fs::path pack = c.dir / "fh2-cars" / "spacers-pack";
+    fs::create_directories(pack / "media" / "cars");
+    std::ofstream{pack / "media" / "cars" / "SPC_Pack01.zip", std::ios::binary} << std::string("PK\x05\x06", 4) + std::string(18, '\0');
+    std::ofstream{pack / "pack.ini"} << "[pack]\nname = Spacers pack\n\n[car SPC_Pack01]\nname = Spacers car\n";
+    std::ofstream{pack / "SPC_Pack01.sql"}
+        << "CREATE TABLE IF NOT EXISTS Platform_Features (Name TEXT PRIMARY KEY);\n"
+           "CREATE TEMP TABLE pc AS SELECT * FROM Data_Car WHERE Id = 441;\n"
+           "UPDATE pc SET Id = {car:SPC_Pack01}, MediaName = 'SPC_Pack01', DisplayName = 'Spacers car';\n"
+           "INSERT INTO Data_Car SELECT * FROM pc; DROP TABLE pc;\n"
+           "INSERT INTO List_UpgradeCarBody (Id, Ordinal, Level, CarBodyID, IsStock, ManufacturerID, MassDiff, Price, RequiresGraphics) "
+           "VALUES ({car:SPC_Pack01} * 1000, {car:SPC_Pack01}, 0, {car:SPC_Pack01} * 1000, 1, 0, 0.0, 0, 1);\n"
+           "INSERT INTO List_UpgradeEngine (Id, Ordinal, Level, EngineID, IsStock, ManufacturerID, Price, MassDiff, WeightDistDiff, "
+           "DragScale, WindInstabilityScale) VALUES ({car:SPC_Pack01} * 1000, {car:SPC_Pack01}, 0, 1, 1, 0, 0, 0.0, 0.0, 1.0, 1.0);\n"
+           "CREATE TABLE IF NOT EXISTS List_UpgradeCarBodyTrackSpacingFront (Id INTEGER PRIMARY KEY, CarBodyId INT, Spacing REAL, "
+           "IsStock INT, Level INT, Price INT);\n"
+           "INSERT INTO List_UpgradeCarBodyTrackSpacingFront (Id, CarBodyId, Spacing, IsStock, Level, Price) VALUES "
+           "({car:SPC_Pack01} * 1000, {car:SPC_Pack01} * 1000, 0.0, 1, 0, 0), "
+           "({car:SPC_Pack01} * 1000 + 1, {car:SPC_Pack01} * 1000, 0.02, 0, 1, 100), "
+           "({car:SPC_Pack01} * 1000 + 2, {car:SPC_Pack01} * 1000, 0.03, 0, 2, 200);\n"
+           // a name as text only where the platform says it makes keys of them
+           "UPDATE Upgrades SET Name = 'Race Transmission, the pack\'\'s' WHERE id = 58 AND EXISTS "
+           "(SELECT 1 FROM Platform_Features WHERE Name = 'upgrade names as text');\n";
+    c.launch(L"eo");
+    CHECK(!has(c.log, "FAILED"));
+    CHECK(has(c.log, "car packs: 1 pack(s) in fh2-cars are read with Extra Options loaded"));
+    CHECK(has(c.log, "database: wheel spacers for 1 car(s), as parts under Tires & Rims (1 at the front, 0 at the rear)"));
+    CHECK(q(eo_db, "SELECT group_concat(PartId || ':' || Level || ':' || Metres, ' ') FROM (SELECT * FROM Platform_WheelSpacers ORDER BY PartId)") ==
+          "1503000000:0:0.0 1503000001:1:0.02 1503000002:2:0.03");
+    CHECK(q(eo_db, "SELECT count(*) FROM UpgradeTypes WHERE IsException = 1 AND PartEnum = 22") == "1" &&
+          q(eo_db, "SELECT count(*) FROM List_UpgradeEngineRestrictorPlate WHERE Id >= 1500000000 AND EngineID = -1") == "3");
+    CHECK(q(eo_db, "SELECT substr(Name, 1, 2) FROM Upgrades WHERE id = 58") == "_&" &&
+          q(eo_db, "SELECT Name FROM Upgrades WHERE id = 58") != q(mount / "media" / "Stripped" / "gamedbRC.slt", "SELECT Name FROM Upgrades WHERE id = 58"));
+    // mediaoverride's has no pack's car, so no spacers
+    CHECK(!present(c.T) || q(c.T, "SELECT count(*) FROM sqlite_master WHERE name = 'Platform_WheelSpacers'") == "0");
     DeleteFileW(ini.c_str());
 }
 
@@ -1510,10 +1943,16 @@ int wmain(int argc, wchar_t** argv) {
     run(L"fh2mp_copying", fh2mp_copying);
     run(L"car_pack", car_pack);
     run(L"car_ids", car_ids);
+    run(L"upgrade_names", upgrade_names);
+    run(L"maker_names", maker_names);
+    run(L"spacers", spacers);
+    run(L"pack_cameras", pack_cameras);
     run(L"zip_manifest", zip_manifest);
     run(L"no_layer", no_layer);
     run(L"eo_decision", eo_decision);
     run(L"eo_packs", eo_packs);
+    run(L"spacers_eo", spacers_eo);
+    run(L"pack_cameras_eo", pack_cameras_eo);
     run(L"upgrade", upgrade);
     run(L"other_install", other_install);
     run(L"fh2ml", fh2ml);

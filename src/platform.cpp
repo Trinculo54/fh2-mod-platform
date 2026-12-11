@@ -19,7 +19,9 @@
 #include <windows.h>
 #include <psapi.h>
 
+#include "car_buckets.hpp"
 #include "db_guards.hpp"
+#include "spacers.hpp"
 #include "fh2mod_hud.h"
 #include "fh2mod_pad.h"
 #include "hud_layer.hpp"
@@ -372,8 +374,10 @@ void apply_all() {
             if (mu) WaitForSingleObject(mu, 10000);
             notices = any_notices(g_azimuth) || !platform_lines().empty();
         }
-        // Car names a pack or mod gave as text, as new keys (database.cpp).
-        const auto add    = table == "data_car.str" ? database_strings() : std::map<uint16_t, std::wstring>{};
+        // Names a pack or mod gave as text (cars', upgrades'), and the Modded category's, as new keys (database.cpp).
+        const auto db_add = database_strings();
+        const auto add    = db_add.count(table) ? db_add.at(table) : std::map<uint16_t, std::wstring>{};
+        const char* added = table == "data_car.str" ? " car names added" : " names added";
         const bool remove = keys.empty() && tr_keys.empty() && texts.empty() && !notices && add.empty();
         const auto name   = g_table_names.count(table) ? g_table_names[table] : table;
         // Where the platform wrote it before: removed from each; written to this session's root, and still listed in
@@ -385,7 +389,8 @@ void apply_all() {
                 if ((was & r) && r != current_root())
                     removed_elsewhere += override_string_table(g_game, name, {}, true, root_folder(r));
         const auto edit = [&](std::string_view lang, uint16_t key, const std::wstring& t) {
-            std::wstring s = t;
+            // a key added with a message from later() (Modded's name) gets this table's language's words
+            std::wstring s = !t.empty() && t[0] == L'\x1E' ? widen(shown_in(narrow(t), lang)) : t;
             if (auto k = keys.find(key); k != keys.end()) s = k->second;
             if (auto k = tr_keys.find(key); k != tr_keys.end())
                 s = l10n_table_text(k->second.mod, k->second.key, k->second.english, lang);
@@ -410,13 +415,16 @@ void apply_all() {
             return s;
         };
         const int n = removed_elsewhere + override_string_table(g_game, name, edit, remove, override_root(), add);
-        // With Extra Options and car packs, eo-media has a database of its own, read ahead of mediaoverride's: its car
-        // names go in a Data_Car.str beside it, with the same edits. (eo-media's tables are removed at every start.)
-        if (table == "data_car.str" && eo_packs())
-            if (const auto eo_add = eo_database_strings(); !eo_add.empty())
+        // With Extra Options and car packs, eo-media has a database of its own, read ahead of mediaoverride's: its
+        // names go in a Data_Car.str (and the upgrades' tables) beside it, with the same edits. (eo-media's tables are
+        // removed at every start.)
+        if (eo_packs())
+            if (const auto eo_all = eo_database_strings(); eo_all.count(table)) {
+                const auto& eo_add = eo_all.at(table);
                 plog("wrote " + name + " in " + temp_drive_spelling(eo_media()) + " for " +
                      std::to_string(override_string_table(g_game, name, edit, false, eo_media(), eo_add)) + " languages (" +
-                     std::to_string(eo_add.size()) + " car names added, for the database there)");
+                     std::to_string(eo_add.size()) + added + ", for the database there)");
+            }
         if (mu) {
             ReleaseMutex(mu);
             CloseHandle(mu);
@@ -429,7 +437,7 @@ void apply_all() {
             g_table_roots[table] = was | current_root();
             plog("wrote " + name + " for " + std::to_string(n) + " languages (" + std::to_string(keys.size() + tr_keys.size()) +
                  " key edits, " + (tr_keys.empty() ? "" : std::to_string(tr_keys.size()) + " of them in each language's own words, ") + std::to_string(texts.size()) + " text replacements" +
-                 (add.empty() ? "" : ", " + std::to_string(add.size()) + " car names added") +
+                 (add.empty() ? "" : ", " + std::to_string(add.size()) + added) +
                  (is_main && notices ? ", title notices" : "") + ")");
             written.insert(table);
         }
@@ -837,12 +845,21 @@ void build_database() {
     std::vector<FH2Mod*> ptrs;
     for (auto& c : snap) ptrs.push_back(&c);
     apply_database(ptrs);
-    // Its car names given as text go into Data_Car.str (and come out again once there are none).
+    // Its names given as text go into their string tables: cars' into Data_Car.str, upgrades' and their categories'
+    // into Upgrades.str and UpgradeTypes.str, and the Modded category's into CarBuckets.str (and come out again once
+    // there are none).
     {
         std::scoped_lock lk{g_mu};
-        if (database_strings().empty() && eo_database_strings().empty() && !read_manifest().count("data_car.str")) return;
-        g_dirty.insert("data_car.str");
-        g_table_names.emplace("data_car.str", "Data_Car.str");
+        const auto now = database_strings(), eo = eo_database_strings();
+        const auto was = read_manifest();
+        bool any       = false;
+        for (const auto& [table, shown] : kDatabaseStringTables) {
+            if (!now.count(table) && !eo.count(table) && !was.count(table)) continue;
+            g_dirty.insert(table);
+            g_table_names.emplace(table, shown);
+            any = true;
+        }
+        if (!any) return;
     }
     apply_all();
 }
@@ -1614,6 +1631,8 @@ DWORD WINAPI load_mods(LPVOID) {
     build_database();
     eo_overlay_ready();   // with Extra Options: eo-media's database and names are this session's from here on
     db_guards_start(&g_api);   // the guards for a database missing a car's rows, once the game's code is ready
+    car_buckets_start(&g_api);   // the category filter's Modded, when the database has it
+    spacers_start(&g_api);     // car packs' wheel spacers, when the database has any, once the game's code is ready
     settings_start(&g_api);
     pad_layer_start(&g_api);
     plog(std::to_string(loaded.size()) + " mod(s) loaded");

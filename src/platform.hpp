@@ -3,6 +3,7 @@
 
 #include "fh2mod.h"
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -121,6 +122,7 @@ struct CarPack {
     std::vector<std::string> cars;            // the cars it adds: pack.ini's [car <media name>] sections
     std::vector<std::string> car_names;       // and each one's name= there ("" for none), for the MODS tab
     std::vector<std::string> wanted_ids;      // and its id= ("" for none): the Id it asks for (car_ids.cpp)
+    std::vector<std::string> games;           // and the game it comes from, by its source= and fh6= (pack_car_game)
     // A car's engine sound of its own (pack.ini's [car] engine_sound, engine_sound_base, engine_synth): the pack's SQL
     // names the stock engine_sound_base (the game finds events only under stock names); the platform links that bank
     // under engine_sound, and an engine sound mod (SynthWrapper) told about it in fh2-mods\platform-engine-synths.txt
@@ -129,6 +131,15 @@ struct CarPack {
         std::string car, sound, base, synth; // media name; PG_ bank names without "PG_"; .synth file under the pack
     };
     std::vector<EngineSound> engine_sounds;
+    // A car's cameras for the pictures the game renders of it for MY CARS (pack.ini's [car] garage_camera_big and
+    // garage_camera_small: posx posy posz facex facey facez fov roll, garage_cameras.hpp). Once the car has its Id they
+    // go into the game's list of thumbnail cameras (write_garage_cameras); without them it gets the game's usual one.
+    struct GarageCamera {
+        std::string car;                     // media name
+        std::array<double, 8> big{}, small{};
+        bool has_big = false, has_small = false;
+    };
+    std::vector<GarageCamera> garage_cameras;
     // Left out whole this session (with Extra Options: a file of it is also somewhere Extra Options has the game read
     // ahead of the packs): not mounted, no zip lines, no SQL. Its row says why (car_pack_problem).
     bool left_out = false;
@@ -215,6 +226,11 @@ bool car_packs_sound_strings();
 // Once a pack's cars have their Ids (database.cpp): the part Ids of their own that their carbins
 // name (<car>.part-ids.txt), set in their zips on the temp drive.
 void place_car_ids(const CarPack& pack, const std::vector<std::pair<std::string, int64_t>>& cars);
+// Once the packs' cars have their Ids (database.cpp, with every pack's cars that got one; before the game is given its
+// database, which it opens before it reads the cameras): the game's ThumbnailCamSettings.xml with the cars' garage
+// cameras added, written to instance_media(), or with Extra Options to eo_media(). With no camera to add, the copy the
+// platform wrote before goes.
+void write_garage_cameras(const std::vector<std::pair<std::string, int64_t>>& cars);
 // When the packs in fh2-cars aren't read (no layer, and not with Extra Options): says so (with `why`) when there are
 // any, and removes fh2-mods\platform-engine-synths.txt.
 void car_packs_unavailable(const std::string& why);   // why: a sentence, as a message from later() (text.hpp)
@@ -227,11 +243,28 @@ std::string car_pack_problem(const std::string& pack);
 
 // database.cpp: SQL patches applied to a copy of the game database.
 void apply_database(const std::vector<FH2Mod*>& mods);
-// Data_Car.str keys the database's car names have that a pack or mod gave as text, with their text
-// (the string tables are written with them).
-std::map<uint16_t, std::wstring> database_strings();
-// The same for eo-media's database (with Extra Options and car packs): its Data_Car.str is written beside it.
-std::map<uint16_t, std::wstring> eo_database_strings();
+// The keys the database's names have that a pack or mod gave as text, with their text, by string table (its file
+// name in lower case: "data_car.str" for car names, "upgrades.str" and "upgradetypes.str" for upgrades' and their
+// categories' names and descriptions, "carbuckets.str" for the Modded category's name, a message from later() in each
+// language's words, and the games' categories' names). The string tables are written with them. A table with none isn't listed.
+using TableStrings = std::map<std::string, std::map<uint16_t, std::wstring>>;
+TableStrings database_strings();
+// The same for eo-media's database (with Extra Options and car packs): its tables are written beside it.
+TableStrings eo_database_strings();
+// Those tables: {file name in lower case, as it's written}.
+inline constexpr std::pair<const char*, const char*> kDatabaseStringTables[] = {
+    {"data_car.str", "Data_Car.str"}, {"upgrades.str", "Upgrades.str"}, {"upgradetypes.str", "UpgradeTypes.str"},
+    {"list_carmake.str", "List_CarMake.str"}, {"carbuckets.str", "CarBuckets.str"}};
+// Whether the database the game reads this session has the Modded category, with the packs' cars in it (car_buckets.hpp),
+// from the last build: the category filter is hooked.
+bool modded_bucket();
+// The categories the platform made, Modded and each game's: each one's Id and its cars' Ids, in order (none without
+// Modded). The filter shows one when a car of its is in a list.
+struct ModdedCars {
+    int bucket = 0;
+    std::vector<int> cars;
+};
+std::vector<ModdedCars> modded_cars();
 // What in a car pack's (by folder name) or a mod's (by name) SQL could clash with car packs' cars, from
 // the last build, or "": rows by an Id car packs' cars are given (3000 to 8999), a pack's car its
 // SQL never gives as {car:...}, or one that can't have the Id its pack.ini asks for (so saves from

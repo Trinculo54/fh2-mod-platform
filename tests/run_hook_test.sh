@@ -10,7 +10,7 @@ b=$root/build-test
 exe=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 other=
 [ -n "${2:-}" ] && other=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-phases="plain eo eo-hidden eo-packs eo-packs-slow eo-packs-refused eo-packs-late eo-packs-changed wine-builtin changed-code crash"
+phases="plain eo eo-hidden eo-packs eo-packs-slow eo-packs-refused eo-packs-late eo-packs-changed spacers wine-builtin changed-code crash"
 [ -n "$other" ] && phases="$phases other-game skip-launcher"
 status=0
 for phase in $phases; do
@@ -23,7 +23,7 @@ for phase in $phases; do
     # lookup of its database.
     case $phase in
     eo-packs-slow) cp "$b/GateMod.dll" "$dir/fh2-mods/" ;;
-    eo-packs*) ;;
+    eo-packs* | spacers) ;;
     *) cp "$b/HookMod.dll" "$b/Legacy.dll" "$dir/fh2-mods/" ;;
     esac
     ln -s "$exe" "$dir/FH2/Mount/forza_durango_release_final.exe"
@@ -43,6 +43,12 @@ for phase in $phases; do
         # guards go in. In "eo" the game reads its own, and they stay out.
         mkdir -p "$dir/FH2/Mount/mediaoverride/Stripped"
         printf "another mod's database" > "$dir/FH2/Mount/mediaoverride/Stripped/gamedbRC.slt"
+    fi
+    if [ "$phase" = spacers ]; then
+        # A database in mediaoverride with car packs' wheel spacers as the platform makes them (two options for car
+        # 3000), and no mod: the platform leaves the file alone, reads the options, and puts its hooks for them in.
+        mkdir -p "$dir/FH2/Mount/mediaoverride/Stripped"
+        wine "$b/spacers_test.exe" --parts-db "$(winepath -w "$dir/FH2/Mount/mediaoverride/Stripped/gamedbRC.slt" 2>/dev/null)"
     fi
     overrides=
     case $phase in eo-packs*)

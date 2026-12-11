@@ -510,7 +510,18 @@ uint8_t overlay_exists(void* volume, const GameString* path) {
     if (g_overlay_hidden.load(std::memory_order_acquire)) return 0;
     if (!g_overlay_ready.load(std::memory_order_acquire)) {
         const char* text = path->capacity < 16 ? reinterpret_cast<const char*>(path) : path->data;
-        if (ends_with(text, path->length, "gamedbrc.slt") || ends_with(text, path->length, "data_car.str")) {
+        // The upgrades' string tables and the makers' wait the same way when they can, since eo-media's hold the names
+        // of its database's upgrades and of the makers packs add; but a miss there only leaves those names blank, so it
+        // never costs the session its packs.
+        // The list of thumbnail cameras too, which gets the packs' cars' garage cameras once they have their Ids
+        // (write_garage_cameras): the game reads it after its database, so this is only for an order that isn't the usual.
+        // And the categories' names, which have the Modded category's (car_buckets.hpp).
+        if (ends_with(text, path->length, "upgrades.str") || ends_with(text, path->length, "upgradetypes.str") ||
+            ends_with(text, path->length, "list_carmake.str") || ends_with(text, path->length, "thumbnailcamsettings.xml") ||
+            ends_with(text, path->length, "carbuckets.str")) {
+            if (!in_mod_init()) wait_for_first_write(text, path->length);
+            if (g_overlay_hidden.load(std::memory_order_acquire)) return 0;
+        } else if (ends_with(text, path->length, "gamedbrc.slt") || ends_with(text, path->length, "data_car.str")) {
             if (in_mod_init() || !wait_for_first_write(text, path->length)) {
                 lose_later(later("The game asked for its database before the car packs' was ready."));
                 return 0;

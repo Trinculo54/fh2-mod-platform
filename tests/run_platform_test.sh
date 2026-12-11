@@ -193,6 +193,11 @@ if command -v python3 > /dev/null; then
 fi
 wine "$b/car_ids_test.exe"
 wine "$b/volume_walk_test.exe"
+# The car packs' garage cameras (src/garage_cameras.hpp); with FH2_MEDIA, on the game's own list too.
+cams=()
+[ -n "${FH2_MEDIA:-}" ] && [ -f "$FH2_MEDIA/ThumbnailCamSettings.xml" ] &&
+    cams=("$(winepath -w "$FH2_MEDIA/ThumbnailCamSettings.xml" 2>/dev/null || echo "Z:${FH2_MEDIA//\//\\}\\ThumbnailCamSettings.xml")")
+wine "$b/garage_cameras_test.exe" "${cams[@]}"
 wine "$b/l10n_test.exe"
 wine "$b/seen_test.exe"
 wine "$b/ui_queue_test.exe"
@@ -245,5 +250,7 @@ fi
 wine "$b/wine_test.exe"
 # The database guards' rules (src/db_guard_rules.cpp); given the exe, their code is checked against it too.
 wine "$b/db_guards_test.exe" "${exe[@]}"
+# The wheel spacers' rules (src/spacer_rules.cpp), on a copy of the game's database; given the exe, their code too.
+wine "$b/spacers_test.exe" "$(winepath -w "$gamedb" 2>/dev/null || echo "Z:${gamedb//\//\\}")" "${exe[@]}"
 run_layout mediaoverride
 run_layout own

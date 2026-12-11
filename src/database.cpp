@@ -33,9 +33,11 @@
 // game folder reads. Not when FH2MP is installed in this Azimuth folder: it
 // puts the server's database in mediaoverride for online play, which needs
 // exactly that one, so the database is built there as before.
+#include "car_buckets.hpp"
 #include "car_ids.hpp"
 #include "db_guards.hpp"
 #include "platform.hpp"
+#include "spacers.hpp"
 #include "text.hpp"
 #include "updates.hpp"
 
@@ -44,6 +46,7 @@
 #include "sqlite3.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -146,6 +149,13 @@ std::optional<Stamp> stamp_of(const fs::path& f) {
                  uint64_t{a.ftLastWriteTime.dwHighDateTime} << 32 | a.ftLastWriteTime.dwLowDateTime};
 }
 bool is_file(const fs::path& f) { return stamp_of(f).has_value(); }
+
+// The database the game reads: this folder's own, then mediaoverride's, mediapc's and the game's. "" when none is there.
+fs::path read_database(const Files& f) {
+    for (const fs::path* p : {&f.layer, &f.target, &f.mediapc, &f.media})
+        if ((p != &f.layer || own_database_read()) && is_file(*p)) return *p;
+    return {};
+}
 
 // Same size and the same bytes.
 bool same_bytes(const fs::path& a, const fs::path& b) {
@@ -606,9 +616,11 @@ void note_sql_warning(const Sql& s, const std::string& why) {
 // and a new car gets the Id its pack.ini asks for (id=) when that one is free, else the lowest Id from
 // 3000 up (above the game's and FM5's) that is and that no other new car asks for; below 9000 (for
 // cars a mod adds by an Id of its own) either way. Free: its rows are, in the database being built
-// on, in what the mods' SQL adds, and in the Ids packs write themselves (car_ids.cpp). A pack is left out, saying
-// why, when that database already has one of its cars, another pack adds it too, or its recorded Id's
-// rows are another source's now.
+// on, in what the mods' SQL adds, in the Ids packs write themselves, and in what Extra Options' mods write (car_ids.cpp).
+// A pack is left out, saying why, when that database already has one of its cars, another pack adds it too, or its
+// recorded Id's rows are another source's now. The one exception to keeping an Id: an Extra Options mod that shares
+// rows by Id writes that car's rows, so the car is given a new Id and its line in the record changed, after the saves
+// are copied.
 //
 // The record is rewritten whole, in one step, each line with its line end (a hand edit that left the last line without
 // one no longer has the next car's line joined to it), with a copy next to this folder's database, which a clean
@@ -696,8 +708,10 @@ bool write_whole(const fs::path& to, const std::string& text) {
 std::vector<Sql> with_car_ids(const Files& f, const fs::path& base, const std::string& shown, const std::vector<Sql>& given,
                               std::list<std::vector<std::string>>& held, bool can_keep_last, bool& keep_last) {
     keep_last = false;
-    if (std::none_of(given.begin(), given.end(), [](const Sql& s) { return s.pack && !s.pack->cars.empty(); }))
+    if (std::none_of(given.begin(), given.end(), [](const Sql& s) { return s.pack && !s.pack->cars.empty(); })) {
+        write_garage_cameras({});
         return given;
+    }
     Record rec;
     for (const auto& l : read_lines(f.car_ids)) {
         std::string car;
@@ -737,6 +751,8 @@ std::vector<Sql> with_car_ids(const Files& f, const fs::path& base, const std::s
     keep_last = can_keep_last && std::any_of(plan.begin(), plan.end(), [](const car_ids::Outcome& o) { return o.base_unread; });
     if (keep_last) return {};
     std::vector<Sql> out;
+    std::vector<std::pair<std::string, int64_t>> in_game;   // every pack car with an Id this session
+    std::string moved;                                      // cars moved off their recorded Id: "<car> (car <old>)"
     for (std::size_t i = 0; i < given.size(); ++i) {
         const Sql& s = given[i];
         const car_ids::Outcome& o = plan[i];
@@ -756,11 +772,20 @@ std::vector<Sql> with_car_ids(const Files& f, const fs::path& base, const std::s
             continue;
         }
         for (const auto& [car, id] : o.given) {
-            rec.lines.push_back(car + "\t" + std::to_string(id));
+            // A car moved off its recorded Id has its line changed: the first line for a car is the one read.
+            const auto line = std::find_if(rec.lines.begin(), rec.lines.end(), [&](const std::string& l) {
+                std::string c;
+                int64_t n = 0;
+                return record_line(l, c, n) && lower_ascii(c) == lower_ascii(car);
+            });
+            if (line != rec.lines.end()) *line = car + "\t" + std::to_string(id);
+            else rec.lines.push_back(car + "\t" + std::to_string(id));
             log_line(s.name, "database: " + car + " is car " + std::to_string(id) + " from now on");
         }
+        for (const auto& [car, was] : o.moved) moved += (moved.empty() ? "" : ", ") + car + " (car " + std::to_string(was) + ")";
         const auto& cars = o.ids;
         place_car_ids(*s.pack, cars);
+        in_game.insert(in_game.end(), cars.begin(), cars.end());
         auto& text = held.emplace_back();
         for (const auto& statement : *s.statements) {
             std::string t = statement;
@@ -773,6 +798,10 @@ std::vector<Sql> with_car_ids(const Files& f, const fs::path& base, const std::s
         }
         out.push_back({s.name, &text, s.pack});
     }
+    // A save may have a moved car by its old Id, which isn't that car any more: the saves are copied before the game
+    // reads them, as when a recorded car goes missing (check_recorded_cars).
+    if (!moved.empty()) platform_save_snapshot("car pack cars moved to new Ids: " + moved);
+    write_garage_cameras(in_game);
     std::string text;
     for (const auto& l : rec.lines) text += l + "\r\n";
     const auto now = [](const fs::path& p) {
@@ -788,7 +817,9 @@ std::vector<Sql> with_car_ids(const Files& f, const fs::path& base, const std::s
 // What a copy is built from: what it's built on (its kind and date) and every source's statements.
 std::string signature(const std::string& kind, const Stamp& base, const std::vector<Sql>& sources) {
     Fnv h;
-    h.add("car names as keys"); // what a build does besides the SQL (name_strings): a copy made before is built again
+    // what a build does besides the SQL (name_strings): a copy made before is built again
+    h.add("names as keys: cars, upgrades; wheel spacers; features");
+    h.add("modded bucket");   // and the Modded category (add_modded_bucket)
     h.add(kind);
     const DWORD size_hi = static_cast<DWORD>(base.size >> 32), size_lo = static_cast<DWORD>(base.size);
     h.add(&size_hi, sizeof size_hi);
@@ -803,73 +834,124 @@ std::string signature(const std::string& kind, const Stamp& base, const std::vec
     return sig;
 }
 
-// Data_Car.str keys for car names given as text, the first one; the game's own go up to 0xFEC3.
+// Names a pack or mod gave as text: the first key each gets in its string table. The game's own keys go up to
+// 0xFEC3 in Data_Car.str, 0xEFBB in Upgrades.str and UpgradeTypes.str and 0xF60D in List_CarMake.str.
 constexpr uint16_t kFirstNameKey = 0xFF00;
-std::map<uint16_t, std::wstring> g_strings; // this launch's (database_strings)
+TableStrings g_strings; // this launch's (database_strings)
 
-// Car names a pack or mod gave as text (Data_Car.DisplayName / ModelShort): the game shows one
-// that isn't a string-table reference ("_&<id>") in the Autoshow, but not in the top bar, so each
-// becomes a reference to a new key in Data_Car.str (added when the string tables are written).
-// The reference's high 16 bits name the table, as the game's own names' do.
-std::map<uint16_t, std::wstring> name_strings(sqlite3* db) {
-    std::map<uint16_t, std::wstring> out;
-    sqlite3_stmt* q = nullptr;
-    uint64_t table  = 0;
-    if (sqlite3_prepare_v2(db, "SELECT DisplayName FROM Data_Car WHERE substr(DisplayName, 1, 2) = '_&' LIMIT 1", -1, &q,
-                           nullptr) == SQLITE_OK &&
-        sqlite3_step(q) == SQLITE_ROW)
-        table = std::strtoull(reinterpret_cast<const char*>(sqlite3_column_text(q, 0)) + 2, nullptr, 10) >> 16;
-    sqlite3_finalize(q);
-    if (!table) return out;
-    struct Name {
-        int64_t id;
-        const char* column;
-        std::string text;
-    };
-    std::vector<Name> names;
-    if (sqlite3_prepare_v2(db, "SELECT Id, DisplayName, ModelShort FROM Data_Car ORDER BY Id", -1, &q, nullptr) == SQLITE_OK)
-        while (sqlite3_step(q) == SQLITE_ROW)
-            for (int c : {1, 2}) {
-                const auto* t = reinterpret_cast<const char*>(sqlite3_column_text(q, c));
-                if (t && *t && std::strncmp(t, "_&", 2) != 0)
-                    names.push_back({sqlite3_column_int64(q, 0), c == 1 ? "DisplayName" : "ModelShort", t});
-            }
-    sqlite3_finalize(q);
-    uint32_t key = kFirstNameKey;
-    for (const auto& n : names) {
-        if (key >= 0xFFFF) {
-            plog("database: more car names given as text than Data_Car.str has keys for; the rest stay text");
-            break;
-        }
-        const std::string ref = "_&" + std::to_string(table << 16 | key);
-        if (sqlite3_prepare_v2(db, (std::string("UPDATE Data_Car SET ") + n.column + " = ?1 WHERE Id = ?2").c_str(), -1, &q,
-                               nullptr) != SQLITE_OK)
-            continue;
-        sqlite3_bind_text(q, 1, ref.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int64(q, 2, n.id);
-        if (sqlite3_step(q) == SQLITE_DONE) {
-            std::wstring w = widen(n.text);
-            for (auto& c : w)
-                if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
-            out[static_cast<uint16_t>(key++)] = std::move(w);
-        }
+// The database tables whose names can be given as text, each with its string table.
+struct NameTable {
+    const char* table;      // in the database
+    const char* id;         // its key column
+    const char* columns[2]; // the names
+    const char* strings;    // its string table's file name, lower case (kDatabaseStringTables)
+    const char* shown;      // and as the log names it
+    const char* what;       // "car name(s)"
+};
+constexpr NameTable kNameTables[] = {
+    {"Data_Car", "Id", {"DisplayName", "ModelShort"}, "data_car.str", "Data_Car.str", "car name(s)"},
+    {"Upgrades", "id", {"Name", "Description"}, "upgrades.str", "Upgrades.str", "upgrade name(s) and description(s)"},
+    {"UpgradeTypes", "id", {"Name", "Description"}, "upgradetypes.str", "UpgradeTypes.str",
+     "upgrade category name(s) and description(s)"},
+    // a maker the game hasn't got (a pack's car of a make this game has none of): its name, and the profile no
+    // screen shows (the game's own all read "<maker> profile goes here...")
+    {"List_CarMake", "ID", {"DisplayName", "Profile"}, "list_carmake.str", "List_CarMake.str", "maker name(s) and profile(s)"},
+};
+
+// A car's maker name (Data_Car.MakeName) is its maker's DisplayName in every car of the game's, the same reference.
+// So one given as text takes its maker's, once that is a reference (a new maker's name has just become one):
+// nothing else could give it a key in the makers' table.
+constexpr const char* kMakerNameSql =
+    "UPDATE Data_Car SET MakeName = (SELECT m.DisplayName FROM List_CarMake m WHERE m.ID = Data_Car.MakeID) "
+    "WHERE MakeName IS NOT NULL AND MakeName <> '' AND substr(MakeName, 1, 2) <> '_&' "
+    "AND EXISTS (SELECT 1 FROM List_CarMake m WHERE m.ID = Data_Car.MakeID AND substr(m.DisplayName, 1, 2) = '_&')";
+
+// Names a pack or mod gave as text. The game shows text from the database only where it is a string-table
+// reference ("_&<id>"): a car's name that isn't one shows in the Autoshow but not in the top bar, and an upgrade's
+// or an upgrade category's not at all. So each becomes a reference to a new key in its table's string table (added
+// when the string tables are written): Data_Car.DisplayName and ModelShort in Data_Car.str, and the Name and
+// Description of Upgrades and UpgradeTypes rows in Upgrades.str and UpgradeTypes.str, and a maker's DisplayName and
+// Profile (List_CarMake) in List_CarMake.str; a car's MakeName given as text then takes its maker's reference
+// (kMakerNameSql). The reference's high 16 bits name the string table, as the game's own names' do. The same text
+// in one table gets one key.
+TableStrings name_strings(sqlite3* db) {
+    TableStrings all;
+    for (const auto& nt : kNameTables) {
+        std::map<uint16_t, std::wstring> out;
+        sqlite3_stmt* q = nullptr;
+        uint64_t table  = 0;
+        const std::string t = nt.table, c0 = nt.columns[0], c1 = nt.columns[1];
+        if (sqlite3_prepare_v2(db, ("SELECT " + c0 + " FROM " + t + " WHERE substr(" + c0 + ", 1, 2) = '_&' LIMIT 1").c_str(), -1,
+                               &q, nullptr) == SQLITE_OK &&
+            sqlite3_step(q) == SQLITE_ROW)
+            table = std::strtoull(reinterpret_cast<const char*>(sqlite3_column_text(q, 0)) + 2, nullptr, 10) >> 16;
         sqlite3_finalize(q);
+        if (!table) continue;
+        struct Name {
+            int64_t id;
+            const char* column;
+            std::string text;
+        };
+        std::vector<Name> names;
+        if (sqlite3_prepare_v2(db, ("SELECT " + std::string(nt.id) + ", " + c0 + ", " + c1 + " FROM " + t + " ORDER BY " + nt.id).c_str(),
+                               -1, &q, nullptr) == SQLITE_OK)
+            while (sqlite3_step(q) == SQLITE_ROW)
+                for (int c : {1, 2}) {
+                    const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(q, c));
+                    if (text && *text && std::strncmp(text, "_&", 2) != 0)
+                        names.push_back({sqlite3_column_int64(q, 0), nt.columns[c - 1], text});
+                }
+        sqlite3_finalize(q);
+        const bool cars = &nt == &kNameTables[0]; // each car's name has a key of its own, as before
+        std::map<std::string, uint16_t> given;    // an upgrade text's key: packs give the same rows
+        uint32_t key = kFirstNameKey;
+        for (const auto& n : names) {
+            const auto had = cars ? given.end() : given.find(n.text);
+            if (had == given.end() && key >= 0xFFFF) {
+                plog(std::string("database: more ") + nt.what + " given as text than " + nt.shown + " has keys for; the rest stay text");
+                break;
+            }
+            const uint16_t k      = had != given.end() ? had->second : static_cast<uint16_t>(key);
+            const std::string ref = "_&" + std::to_string(table << 16 | k);
+            if (sqlite3_prepare_v2(db, ("UPDATE " + t + " SET " + n.column + " = ?1 WHERE " + nt.id + " = ?2").c_str(), -1, &q,
+                                   nullptr) != SQLITE_OK)
+                continue;
+            sqlite3_bind_text(q, 1, ref.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(q, 2, n.id);
+            if (sqlite3_step(q) == SQLITE_DONE && had == given.end()) {
+                std::wstring w = widen(n.text);
+                for (auto& c : w)
+                    if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
+                out[k] = std::move(w);
+                if (!cars) given.emplace(n.text, k);
+                ++key;
+            }
+            sqlite3_finalize(q);
+        }
+        if (!out.empty()) {
+            char range[32];
+            std::snprintf(range, sizeof range, "0x%04X-0x%04X", out.begin()->first, out.rbegin()->first);
+            plog("database: " + std::to_string(out.size()) + " " + nt.what + " given as text get " + nt.shown + " keys " + range);
+            all[nt.strings] = std::move(out);
+        }
     }
-    if (!out.empty()) {
-        char range[32];
-        std::snprintf(range, sizeof range, "0x%04X-0x%04X", out.begin()->first, out.rbegin()->first);
-        plog("database: " + std::to_string(out.size()) + " car name(s) given as text get Data_Car.str keys " + range);
-    }
-    return out;
+    if (sqlite3_exec(db, kMakerNameSql, nullptr, nullptr, nullptr) == SQLITE_OK && sqlite3_changes(db) > 0)
+        plog("database: " + std::to_string(sqlite3_changes(db)) + " car(s) whose maker name was given as text have their maker's (List_CarMake's) name");
+    return all;
 }
 
-// A copy's keys, kept next to its record ("key<TAB>text" lines, UTF-8), for a launch that reuses it.
-void keep_strings(const fs::path& file, std::map<uint16_t, std::wstring> s) {
+// A copy's keys, kept next to its record (UTF-8 lines: "key<TAB>text" for a car name, as before there were others,
+// and "table/key<TAB>text" for another table's), for a launch that reuses it.
+void keep_strings(const fs::path& file, TableStrings s) {
     if (s.empty()) {
         remove_or_log(file, "fh2-mods\\platform-db-strings.txt");
     } else {
         std::ofstream out{file, std::ios::binary | std::ios::trunc};
-        for (const auto& [k, v] : s) out << k << '\t' << narrow(v) << "\n";
+        for (const auto& [table, keys] : s)
+            for (const auto& [k, v] : keys) {
+                if (table != kNameTables[0].strings) out << table << '/';
+                out << k << '\t' << narrow(v) << "\n";
+            }
         out.close();
         if (out.fail()) plog("database: couldn't write " + narrow(file.wstring()));
     }
@@ -880,39 +962,62 @@ void reuse_strings(const fs::path& file) {
     g_strings.clear();
     for (const auto& l : read_lines(file)) {
         const auto tab = l.find('\t');
-        uint64_t k     = 0;
-        if (tab != std::string::npos && to_u64(std::string_view{l}.substr(0, tab), k) && k < 0xFFFF)
-            g_strings[static_cast<uint16_t>(k)] = widen(std::string_view{l}.substr(tab + 1));
+        if (tab == std::string::npos) continue;
+        std::string_view left = std::string_view{l}.substr(0, tab);
+        std::string table     = kNameTables[0].strings;
+        if (const auto slash = left.find('/'); slash != std::string_view::npos) {
+            table = std::string{left.substr(0, slash)};
+            left  = left.substr(slash + 1);
+        }
+        uint64_t k = 0;
+        if (to_u64(left, k) && k < 0xFFFF) g_strings[table][static_cast<uint16_t>(k)] = widen(std::string_view{l}.substr(tab + 1));
     }
 }
 
 // Online, FH2MP's copy of the server's database in mediaoverride is the one the game has to play with (FH2MP hashes
 // it for every request): nothing is built over it, and nothing kept is put back over it. The platform's records stay
-// as they are, so the next launch offline goes on from them. In-memory car names (Data_Car.str) were the platform's
-// copy's, which isn't there.
+// as they are, so the next launch offline goes on from them. In-memory names (Data_Car.str and the others) were the
+// platform's copy's, which isn't there.
 void fh2mp_left_alone() {
     plog("database: mediaoverride's gamedbRC.slt is FH2MP's copy of the server's, and the game is online, so it's left as it "
          "is: no database changes this time");
     g_strings.clear();
 }
 
-// Whether every Data_Car.str key a copy's car names point at (from kFirstNameKey, name_strings) is among this launch's
-// keys (reuse_strings). The copy's signature doesn't cover its strings file: without this, a copy whose file was lost
-// would be reused, and Data_Car.str written without its keys, so those cars' names would be blank. True when it can't
-// be told.
+// Whether every key a copy's names point at (from kFirstNameKey, name_strings) is among this launch's keys
+// (reuse_strings). The copy's signature doesn't cover its strings file: without this, a copy whose file was lost
+// would be reused, and its string tables written without its keys, so those names would be blank. True when it
+// can't be told.
 bool names_kept(const fs::path& copy) {
-    sqlite3* db     = nullptr;
-    sqlite3_stmt* q = nullptr;
-    bool kept       = true;
-    if (sqlite3_open_v2(narrow(copy.wstring()).c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK &&
-        sqlite3_prepare_v2(db, "SELECT DisplayName, ModelShort FROM Data_Car", -1, &q, nullptr) == SQLITE_OK)
-        while (kept && sqlite3_step(q) == SQLITE_ROW)
-            for (int c : {0, 1})
-                if (const auto* t = reinterpret_cast<const char*>(sqlite3_column_text(q, c)); t && std::strncmp(t, "_&", 2) == 0) {
-                    const uint64_t key = std::strtoull(t + 2, nullptr, 10) & 0xFFFF;
-                    if (key >= kFirstNameKey && !g_strings.count(static_cast<uint16_t>(key))) kept = false;
-                }
-    sqlite3_finalize(q);
+    sqlite3* db = nullptr;
+    bool kept   = true;
+    if (sqlite3_open_v2(narrow(copy.wstring()).c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK)
+        for (const auto& nt : kNameTables) {
+            sqlite3_stmt* q  = nullptr;
+            const auto found = g_strings.find(nt.strings);
+            if (sqlite3_prepare_v2(db, (std::string("SELECT ") + nt.columns[0] + ", " + nt.columns[1] + " FROM " + nt.table).c_str(), -1,
+                                   &q, nullptr) == SQLITE_OK)
+                while (kept && sqlite3_step(q) == SQLITE_ROW)
+                    for (int c : {0, 1})
+                        if (const auto* t = reinterpret_cast<const char*>(sqlite3_column_text(q, c));
+                            t && std::strncmp(t, "_&", 2) == 0) {
+                            const uint64_t key = std::strtoull(t + 2, nullptr, 10) & 0xFFFF;
+                            if (key >= kFirstNameKey && (found == g_strings.end() || !found->second.count(static_cast<uint16_t>(key))))
+                                kept = false;
+                        }
+            sqlite3_finalize(q);
+        }
+    if (kept && db) {   // and the names of the categories the platform made (add_modded_bucket), when the copy has them
+        sqlite3_stmt* q  = nullptr;
+        const auto found = g_strings.find("carbuckets.str");
+        if (sqlite3_prepare_v2(db, kModdedBucketsSql, -1, &q, nullptr) == SQLITE_OK)
+            while (kept && sqlite3_step(q) == SQLITE_ROW) {
+                const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(q, 1));
+                const auto key   = static_cast<uint16_t>(name && name[0] == '_' && name[1] == '&' ? std::strtoull(name + 2, nullptr, 10) : 0);
+                kept             = found != g_strings.end() && found->second.count(key);
+            }
+        sqlite3_finalize(q);
+    }
     sqlite3_close(db);
     return kept;
 }
@@ -940,7 +1045,7 @@ void replay(const State& st) {
 // "name<TAB>result" for each, which is logged too. -> how many sources' changes were made, or -1
 // when the copy couldn't be made or opened.
 int build_copy(const fs::path& base, const fs::path& tmp, const std::vector<Sql>& sources, std::vector<std::string>& results,
-               std::map<uint16_t, std::wstring>& strings) {
+               TableStrings& strings) {
     std::error_code ec;
     fs::create_directories(tmp.parent_path(), ec);
     SetFileAttributesW(tmp.c_str(), FILE_ATTRIBUTE_NORMAL);
@@ -958,7 +1063,10 @@ int build_copy(const fs::path& base, const fs::path& tmp, const std::vector<Sql>
     }
     sqlite3_exec(db, "PRAGMA journal_mode=MEMORY", nullptr, nullptr, nullptr);
     sqlite3_exec(db, ("PRAGMA application_id = " + std::to_string(kMarker)).c_str(), nullptr, nullptr, nullptr);
+    sqlite3_exec(db, kSpacerTablesSql, nullptr, nullptr, nullptr);   // for packs' wheel spacers (spacers.hpp)
     int applied = 0;
+    std::vector<std::string> pack_cars;   // the cars of the packs whose SQL ran: in Modded once the mods' has run too
+    std::vector<std::string> pack_games;  // and each one's game (pack_car_game)
     for (const auto& s : sources) {
         char* err        = nullptr;
         const int before = sqlite3_total_changes(db);
@@ -968,6 +1076,11 @@ int build_copy(const fs::path& base, const fs::path& tmp, const std::vector<Sql>
         if (rc == SQLITE_OK) rc = sqlite3_exec(db, "COMMIT", nullptr, nullptr, &err);
         if (rc == SQLITE_OK) {
             ++applied;
+            if (s.pack) {
+                pack_cars.insert(pack_cars.end(), s.pack->cars.begin(), s.pack->cars.end());
+                pack_games.insert(pack_games.end(), s.pack->games.begin(), s.pack->games.end());
+                pack_games.resize(pack_cars.size());
+            }
             results.push_back(s.name + "\t" + std::to_string(sqlite3_total_changes(db) - before) + " row(s) changed");
         } else {
             std::string why = err ? err : sqlite3_errmsg(db);
@@ -983,7 +1096,36 @@ int build_copy(const fs::path& base, const fs::path& tmp, const std::vector<Sql>
         }
         if (err) sqlite3_free(err);
     }
-    if (applied) strings = name_strings(db);
+    if (applied) {
+        // packs' wheel spacers become parts the game can list, keep and fit; their names are text, like any given below
+        const SpacerRows spacers = spacer_rows(db);
+        for (const auto& n : spacers.notes) plog("database: " + n);
+        if (spacers.cars)
+            plog("database: wheel spacers for " + std::to_string(spacers.cars) + " car(s), as parts under Tires & Rims (" +
+                 std::to_string(spacers.front) + " at the front, " + std::to_string(spacers.rear) + " at the rear)");
+        strings = name_strings(db);
+    }
+    if (!pack_cars.empty()) {
+        std::string why;
+        std::vector<std::string> left_out;
+        std::vector<uint16_t> keys;
+        if (const int64_t id = add_modded_bucket(db, pack_cars, pack_games, why, left_out, keys)) {
+            strings["carbuckets.str"][kModdedNameKey] = widen(later("Modded"));   // each language's words (platform.cpp)
+            std::string games;
+            for (const GameBucket& g : kGameBuckets)
+                if (std::find(keys.begin(), keys.end(), g.name_key) != keys.end()) {
+                    strings["carbuckets.str"][g.name_key] = widen(g.name);   // a game's title, the same in every language
+                    games += (games.empty() ? "" : ", ") + std::string(g.name);
+                }
+            std::string list;
+            for (const auto& c : left_out) list += (list.empty() ? "" : ", ") + c;
+            plog("database: car packs' cars are in the Modded category too (bucket " + std::to_string(id) + ")" +
+                 (games.empty() ? "" : ", and in their game's: " + games) +
+                 (list.empty() ? "" : "; not " + list + ", which have no Data_Car_Buckets row"));
+        } else {
+            plog("database: car packs' cars aren't in a Modded category this time: " + why);
+        }
+    }
     sqlite3_close(db);
     return applied;
 }
@@ -1079,7 +1221,7 @@ void apply_layer_database(const Files& f, const std::vector<Sql>& given, bool be
             replay(st);
             return;
         }
-        plog("database: fh2-mods\\platform-db-layer-strings.txt doesn't have the keys of the car names this folder's database "
+        plog("database: fh2-mods\\platform-db-layer-strings.txt doesn't have the keys of the names this folder's database "
              "gives as text, so it's built again");
     }
     switch (found) {
@@ -1096,7 +1238,7 @@ void apply_layer_database(const Files& f, const std::vector<Sql>& given, bool be
     auto tmp = f.layer;
     tmp += L".platform-tmp";
     std::vector<std::string> results;
-    std::map<uint16_t, std::wstring> strings;
+    TableStrings strings;
     const int applied = build_copy(base, tmp, sources, results, strings);
     if (applied < 0) return;
     if (!applied) {
@@ -1228,7 +1370,7 @@ void check_recorded_cars(const Files& f) {
 
 } // namespace
 
-std::map<uint16_t, std::wstring> database_strings() {
+TableStrings database_strings() {
     std::scoped_lock lk{g_db_mu};
     return g_strings;
 }
@@ -1269,19 +1411,26 @@ DbFacts database_facts() {
     return d;
 }
 
+// The database the game reads this session: this folder's own first, then mediaoverride's, mediapc's and media's.
+static fs::path database_read() {
+    std::scoped_lock lk{g_db_mu};
+    if (game_mount().empty()) return {};
+    return read_database(files());
+}
+
+std::vector<SpacerPart> spacer_parts_read() {
+    std::vector<SpacerPart> parts;
+    const fs::path read = database_read();
+    sqlite3* db         = nullptr;
+    if (!read.empty() && sqlite3_open_v2(narrow(read.wstring()).c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK)
+        parts = spacer_parts(db);
+    sqlite3_close(db);
+    return parts;
+}
+
 std::vector<std::string> cars_without_powertrain() {
     std::vector<std::string> cars;
-    fs::path read;
-    {
-        std::scoped_lock lk{g_db_mu};
-        if (game_mount().empty()) return cars;
-        const Files f = files();
-        for (const fs::path* p : {&f.layer, &f.target, &f.mediapc, &f.media})
-            if ((p != &f.layer || own_database_read()) && is_file(*p)) {
-                read = *p;
-                break;
-            }
-    }
+    const fs::path read = database_read();
     sqlite3* db = nullptr;
     if (read.empty() || sqlite3_open_v2(narrow(read.wstring()).c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
         sqlite3_close(db);
@@ -1314,7 +1463,7 @@ std::vector<std::string> car_pack_title_lines() {
     return g_title_lines;
 }
 
-static std::map<uint16_t, std::wstring> g_eo_strings;   // eo-media's database's car names (eo_database_strings)
+static TableStrings g_eo_strings;   // eo-media's database's names (eo_database_strings)
 static void build_override(const Files& f, const std::vector<Sql>& sources);
 
 // The build itself (apply_database), under g_db_mu.
@@ -1339,7 +1488,7 @@ static void build_and_write(const std::vector<FH2Mod*>& mods) {
     // its own rows give as text; the game reads either with the Data_Car.str beside it.
     if (eo_packs()) {
         build_override(f, mods_only);
-        std::map<uint16_t, std::wstring> overrides = std::move(g_strings);
+        TableStrings overrides = std::move(g_strings);
         apply_layer_database(f, sources, true);
         g_eo_strings = std::move(g_strings);
         g_strings    = std::move(overrides);
@@ -1437,7 +1586,7 @@ static void build_override(const Files& f, const std::vector<Sql>& sources) {
             replay(st);
             return;
         }
-        plog("database: fh2-mods\\platform-db-strings.txt doesn't have the keys of the car names the copy gives as text, so it's "
+        plog("database: fh2-mods\\platform-db-strings.txt doesn't have the keys of the names the copy gives as text, so it's "
              "built again");
     }
 
@@ -1461,7 +1610,7 @@ static void build_override(const Files& f, const std::vector<Sql>& sources) {
     auto tmp = f.target;
     tmp += L".platform-tmp";
     std::vector<std::string> results;
-    std::map<uint16_t, std::wstring> strings;
+    TableStrings strings;
     const int applied = build_copy(base, tmp, resolved, results, strings);
     if (applied < 0) return;
 
@@ -1563,13 +1712,48 @@ static void build_override(const Files& f, const std::vector<Sql>& sources) {
     plog("database: wrote the game database with changes from " + std::to_string(applied) + " mod(s)");
 }
 
+// The categories the platform made (add_modded_bucket) in the database the game reads, from the last build: each one's
+// Id and its cars' Ids, in order, Modded first (none without it).
+static std::mutex g_modded_mu;
+static std::vector<ModdedCars> g_modded;
+
 void apply_database(const std::vector<FH2Mod*>& mods) {
     std::scoped_lock lk{g_db_mu};
     build_and_write(mods);
-    if (!game_mount().empty()) check_recorded_cars(files());   // however the build went, against what the game reads
+    if (game_mount().empty()) return;
+    const Files f = files();
+    check_recorded_cars(f);   // however the build went, against what the game reads
+    std::vector<ModdedCars> modded;
+    sqlite3* db = nullptr;
+    if (const fs::path read = read_database(f);
+        !read.empty() && sqlite3_open_v2(narrow(read.wstring()).c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
+        sqlite3_stmt* q = nullptr;
+        if (sqlite3_prepare_v2(db, kModdedBucketsSql, -1, &q, nullptr) == SQLITE_OK)
+            while (sqlite3_step(q) == SQLITE_ROW) modded.push_back({sqlite3_column_int(q, 0), {}});
+        sqlite3_finalize(q);
+        q = nullptr;
+        if (sqlite3_prepare_v2(db, kModdedCarsSql, -1, &q, nullptr) == SQLITE_OK)
+            for (ModdedCars& b : modded) {
+                sqlite3_reset(q);
+                sqlite3_bind_int(q, 1, b.bucket);
+                while (sqlite3_step(q) == SQLITE_ROW) b.cars.push_back(sqlite3_column_int(q, 0));
+            }
+        sqlite3_finalize(q);
+        modded.erase(std::remove_if(modded.begin(), modded.end(), [](const ModdedCars& b) { return b.cars.empty(); }), modded.end());
+    }
+    sqlite3_close(db);
+    std::scoped_lock m{g_modded_mu};
+    g_modded = std::move(modded);
 }
 
-std::map<uint16_t, std::wstring> eo_database_strings() {
+bool modded_bucket() { return !modded_cars().empty(); }
+
+std::vector<ModdedCars> modded_cars() {
+    std::scoped_lock m{g_modded_mu};
+    return g_modded;
+}
+
+TableStrings eo_database_strings() {
     std::scoped_lock lk{g_db_mu};
     return g_eo_strings;
 }

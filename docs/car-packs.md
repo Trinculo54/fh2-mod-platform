@@ -8,7 +8,7 @@ Azimuth 1.0 or later. The platform then mounts its own folders ahead of the game
 
 ## Installing and removing a pack
 
-Put the pack's folder in `fh2-cars`, so that its `pack.ini` is at `fh2-cars\<pack>\pack.ini`, and start the game. Its cars are in the Autoshow under their make. `platform.log` lists each pack and the cars it adds, the Id each car got the first time ("FOR_MustangCL_15 is car 3000 from now on"), and why a pack was left out, if it was. The MODS tab's YOUR MODS lists the packs under the mods, with the cars each adds, and says in red when one isn't working; its About page has a row that opens `fh2-cars`.
+Put the pack's folder in `fh2-cars`, so that its `pack.ini` is at `fh2-cars\<pack>\pack.ini`, and start the game. Its cars are in the Autoshow under their make. From 2.9.4 the Autoshow's and garages' category filter also has **Modded**, last in its list, with every pack's cars in it; each car stays in its own category too, which championships go by ([The Modded category](#the-modded-category)). `platform.log` lists each pack and the cars it adds, the Id each car got the first time ("FOR_MustangCL_15 is car 3000 from now on"), and why a pack was left out, if it was. The MODS tab's YOUR MODS lists the packs under the mods, with the cars each adds, and says in red when one isn't working; its About page has a row that opens `fh2-cars`.
 
 To remove a pack, delete its folder. Its cars and files are gone from the next start. A car you bought is in your save by its Id, and in the one test so far the game loaded a save whose car had gone, put the player in another car where the missing one had been the car in use, and had the car back once the pack was. Other cars and packs may go differently, so keep a copy of your saves before removing a pack whose car you own. A car keeps its Id for good (see below), so putting the pack back gives it the same one.
 
@@ -33,7 +33,7 @@ What's different:
 - **Everything is checked, every start.** That Extra Options took the file lookup, that the packs' folders went in before it set up its own, that they are ahead of its folders, and that the game read its list of zips and its database from the platform's folder. `platform.log` has a line for each, all starting "car packs with Extra Options:". If any check fails, the packs are switched off for that session and the game reads what it would without them, so it never plays with half of a pack. The title screen and the packs' rows on the MODS tab say why, and `fh2-mods\platform-eo-packs.txt` has the outcome ("in" or "lost").
 - **The game waits for the packs' database.** The platform writes the packs' database and car names once every mod has started. If the game asks for either before that (a mod with a slow start, or packs whose zips changed), that question waits until they're written, two minutes at most, so the start takes a little longer and the packs are in. `platform.log` says "the game waited ... ms". Only after two minutes does the game go on without the packs.
 - **A file in two places leaves the pack out.** If one of a pack's files (a car's zip, say) is also in `mediaoverride`, `mediapc` or one of Extra Options' own mods, that pack is left out for the session, with the file named in the log and on its row. Install a car as a pack or as an Extra Options mod, not both. An Extra Options mod with a `zipmanifest.xml` of its own leaves every pack out.
-- **Extra Options' own car mods keep their Ids.** A new pack car is never given an Id that a turned-on Extra Options mod's `database.json` inserts into `Data_Car`. If such a mod arrives later with the Id a pack car already has, the pack car keeps it and Extra Options moves or refuses its own (its log says which); only a mod that shares rows by Id (`id_conflicts: last_wins`) leaves the pack out, as the car's row would become the mod's.
+- **Extra Options' own car mods keep their Ids.** A new pack car is never given an Id that a turned-on Extra Options mod's `database.json` uses for a car: one it inserts into `Data_Car`, or one its other rows belong to, the way a pack car's do (`Data_CarBody` and the `List_` tables by the car's Id times 1000, `Data_Engine`, `Data_Drivetrain` and the like by the car's Id). Some mods of shared records write a car's body, parts and physics for cars their other mods add (ZS's FH4 Common Data mods write rows for hundreds of car Ids from 3000 up), and a pack car on one of those Ids would show that car's track width, weight and tyres. The log lists each mod's Ids. If such a mod arrives later with an Id a pack car already has, the pack car keeps it and Extra Options moves or refuses its own rows (its log says which), unless the mod shares rows by Id (`id_conflicts: last_wins`): then its rows would replace the car's, so the pack car is given a new Id, as a new car is. The MODS tab says so, `platform-car-ids.txt` has the new Id, and the saves are copied first: a copy of the car bought under its old Id is no longer in the garage.
 - **FH2MP.** Started from the FH2MP launcher (online play), the packs are off for that session: online, the game has to read the server's database, which FH2MP puts in `mediaoverride`. Started normally, they're read. If FH2MP asks to go online while a game with the packs is running, it's told to have you start from its launcher instead.
 
 Moving `winmm.dll` away (or back) changes nothing for the packs or your save: the cars and their Ids are the same, only the folder the database is read from differs.
@@ -69,7 +69,7 @@ name = Mustang GT Clone
 id = 3000
 ```
 
-The platform reads `[pack]`'s `name` and `version`, the `[car ...]` section names, and each car's `name` (the MODS tab lists it) and `id`, the Id the car asks for ([Database rows](#database-rows)). Anything else in a car's section is for the tool that made the pack. Save `pack.ini` as UTF-8 without a byte order mark, so names with letters beyond ASCII ("Huracán EVO") show as written; with a byte order mark Windows doesn't read the file's first line. A pack without `pack.ini` adds no car, but its SQL and files are still used, so it can change stock cars too.
+The platform reads `[pack]`'s `name` and `version`, the `[car ...]` section names, and each car's `name` (the MODS tab lists it) and `id`, the Id the car asks for ([Database rows](#database-rows)). It also reads a car's `engine_sound`, `engine_sound_base` and `engine_synth` ([An engine sound of its own](#an-engine-sound-of-its-own)) and its `garage_camera_big` and `garage_camera_small` ([The garage shots](#the-garage-shots)). Anything else in a car's section is for the tool that made the pack. Save `pack.ini` as UTF-8 without a byte order mark, so names with letters beyond ASCII ("Huracán EVO") show as written; with a byte order mark Windows doesn't read the file's first line. A pack without `pack.ini` adds no car, but its SQL and files are still used, so it can change stock cars too.
 
 ### Database rows
 
@@ -98,7 +98,82 @@ The game trusts every row it reads, so a row a car needs that isn't there usuall
 
 Give `Data_Car.DisplayName` and `ModelShort` as text. The game's own are string-table references (`_&<id>`), and the top bar only shows names from the string tables, so the platform gives each name a new key in `Data_Car.str` (from `0xFF00`) and writes it into every language's table ([string-tables.md](string-tables.md#adding-keys)). `DisplayName` is what the Autoshow and the top bar show.
 
+From 2.9.4 the upgrade shop's names can be text in the same way: `Upgrades.Name` and `Description` (an option's, by part type and level) and `UpgradeTypes.Name` and `Description` (a part type's). They get keys in `Upgrades.str` and `UpgradeTypes.str` from `0xFF00`, one key for each different text, so a pack can give a part of its own a name the game hasn't got, such as "Race 7-Speed Transmission". An older platform leaves the text as it is, so only write a name as text where the platform will make its key. A statement can tell, as below.
+
+**A maker the game hasn't got.** The Autoshow and MY CARS list cars under their make, and a car's make is a row of `List_CarMake`. A pack whose car is of a maker the game has none of (a Chevron, a Brabham) can add the row, and from 2.9.4 the platform gives the maker's name a key as it does a car's: `List_CarMake.DisplayName` and `Profile` given as text get keys in `List_CarMake.str` from `0xFF00`, one for each different text. A car's `Data_Car.MakeName` is its maker's `DisplayName` in every one of the game's own cars; write it as text (or copy the maker's) and the platform makes it the maker's reference. So a pack writes:
+
+```
+CREATE TABLE IF NOT EXISTS Platform_Features (Name TEXT PRIMARY KEY);
+INSERT OR IGNORE INTO List_CarMake (ID, DisplayName, ManufacturerCode, CountryID, IconPath, IconPathLarge, IconPathBase, Profile)
+    SELECT 192, 'Chevron', 'CHV', 9, 'game:\Media\Stripped\RC1\Manu_Logo_CHV.swatchbin', 'game:\Media\Stripped\RC1\L_Manu_Logo_CHV.swatchbin', 'CHV', 'Chevron'
+    WHERE EXISTS (SELECT 1 FROM Platform_Features WHERE Name = 'maker names as text')
+    AND NOT EXISTS (SELECT 1 FROM List_CarMake WHERE upper(ManufacturerCode) = 'CHV');
+UPDATE Data_Car SET MakeID = (SELECT ID FROM List_CarMake WHERE upper(ManufacturerCode) = 'CHV'),
+    MakeName = (SELECT DisplayName FROM List_CarMake WHERE upper(ManufacturerCode) = 'CHV')
+    WHERE Id = {car:CHV_B16_70} AND EXISTS (SELECT 1 FROM List_CarMake WHERE upper(ManufacturerCode) = 'CHV');
+```
+
+- **Find the maker by its code, not its Id.** Another pack or mod may have added the same maker under another Id; the statements above join its row. Later Forza games keep a maker's Id from game to game, and most of theirs are free here, so use the later game's Id for a new row (Datsun's 124 is the one that isn't: it is another maker's in this game).
+- **Never give a car a `MakeID` without a row.** A car list grouped by make stops the game at the first such car. That is why the car is only moved where the row is, and the row only made where the platform will name it: on an older platform the car stays under the make it was copied with.
+- **The two logos** are the pack's files, 220 x 184 and 440 x 376 with a see-through background, encoded as the game's own (`Stripped\RC0\Manu_Logo_FOR.swatchbin` and `L_Manu_Logo_FOR.swatchbin`), beside the pack's thumbnails. `Profile` is shown nowhere (the game's own all read "... profile goes here..."); give it the name.
+
+**What the platform does, for a pack's SQL to ask.** From 2.9.4 the database has a table `Platform_Features (Name TEXT PRIMARY KEY)` before any pack's statement runs, with a row for each thing of this kind the platform does: `upgrade names as text`, `wheel spacers` and `maker names as text` so far. A pack that also has to work on an older platform makes the table itself where there is none, so that asking is no error there and the answer is no:
+
+```
+CREATE TABLE IF NOT EXISTS Platform_Features (Name TEXT PRIMARY KEY);
+UPDATE Upgrades SET Name = 'Race 7-Speed Transmission' WHERE id = 294
+    AND EXISTS (SELECT 1 FROM Platform_Features WHERE Name = 'upgrade names as text');
+```
+
+Never add rows to it: they are the platform's to give.
+
 A pack is left out, and the log says why, when the database already has one of its cars (by media name), when another pack adds the same car (the first pack by folder name keeps it), when one of the rows of the Id recorded for one of its cars is in the database now or is added by a mod's or another pack's SQL (its car keeps that Id: remove what has it and the pack is back), or when no Id below 9000 is free.
+
+### Wheel spacers
+
+The game has no wheel spacers. From 2.9.4 a pack can give its cars some, and the platform makes them parts of the upgrade shop: two part types under Tires & Rims, **Front Track Width** and **Rear Track Width**, with the car's own options, which move that end's wheels outwards when fitted.
+
+Before any pack's or mod's statement runs, the platform makes two tables for them, named as later Forza games name theirs: `List_UpgradeCarBodyTrackSpacingFront` and `List_UpgradeCarBodyTrackSpacingRear`. A pack adds rows to them:
+
+```
+Id         the row's own, from 1 to 49,999,999: {car:X} * 1000 + n, as for the car's other upgrade rows
+CarBodyId  the body the row is for, as in List_UpgradeCarBody.CarBodyID: every car with that body gets it
+Spacing    how much wider that end's track is with it, in metres (at most 0.5): each wheel moves out by half of it
+IsStock    1 for the row a car has as it comes, 0 for an option
+Level      1 upwards for an option, each Level once for a car; the stock row is Level 0
+Price      an option's price in credits
+```
+
+```
+CREATE TABLE IF NOT EXISTS List_UpgradeCarBodyTrackSpacingFront (Id INTEGER PRIMARY KEY, CarBodyId INT, Spacing REAL, IsStock INT, Level INT, Price INT);
+INSERT INTO List_UpgradeCarBodyTrackSpacingFront (Id, CarBodyId, Spacing, IsStock, Level, Price) VALUES
+    ({car:X} * 1000,       {car:X} * 1000, 0.0,  1, 0, 0),
+    ({car:X} * 1000 + 501, {car:X} * 1000, 0.02, 0, 1, 100),
+    ({car:X} * 1000 + 502, {car:X} * 1000, 0.03, 0, 2, 200);
+```
+
+The columns mean what Forza Horizon 5's and 6's tables of the same names mean, so a car's rows there can be carried over as they are, less the stock row's `Spacing` where that isn't 0 (add that to the body's `ModelFrontTrackOuter` or `ModelRearTrackOuter` instead).
+
+The `CREATE TABLE IF NOT EXISTS` line keeps the pack's SQL working on a platform before 2.9.4, where the rows are simply not used. A car needs at least one option at an end to get that end's part type; a car with options and no stock row gets a stock row of 0. `Spacing` is added to the track the car's model has, so the stock row is normally 0. Options are named by Level, the same for every car: Street, Sport and Race Wheel Spacers for Levels 1 to 3 (in English, for every language). As with any upgrade, a save keeps the Ids of the spacers fitted to a car (the row's `Id` plus 1,500,000,000 at the front and 1,600,000,000 at the rear), so keep the rows' Ids the same from one version of a pack to the next, and what [a car's upgrades in a save](#database-rows) says above holds for them too: take the spacers off a car before removing the pack that gave it them or going back to an older platform.
+
+What to know:
+
+- **The game has no part slot for them, so they borrow two that almost no car uses**: the restrictor plate's at the front and an electric motor's parts' at the rear. A car one of whose engines has restrictor plates gets no front spacers, and an electric car whose motor has parts gets no rear ones. A pack's own car is one of them only where the pack gives its engine restrictor plates or its motor parts. Of the game's cars, 85 can't have front spacers (three race cars, and the 82 that can swap to the rally engine or the 787B's rotary, which have restrictor plates) and the Model S can't have rear ones. `platform.log` names each such car, and each row left out for another reason.
+- **They only change the car's two track widths**, which is where the game puts the wheels. The camera, the wheel arches and the model stay as they are.
+- **Another mod's parts in the same two slots come first.** With fh2wheels' rows in the database (it gives every car wheel offsets by the same two slots), packs' spacers are left out and the log says so.
+- **They need the game's code to be as the platform expects** (three places: where a car's parts list is made, and two in the car's build). If one isn't, the log says which, the spacers are off, and nothing else changes.
+
+`platform.log` says how many cars got them when the database is built ("database: wheel spacers for 2 car(s), as parts under Tires & Rims (1 at the front, 2 at the rear)"), and "[Wheel spacers] on: ..." once the game's code is hooked. With no spacer rows the platform hooks nothing and says nothing.
+
+### The Modded category
+
+Every car a pack's `pack.ini` lists is in Modded as well as in its own category (its `Data_Car_Buckets` row). It's added once every pack's and mod's SQL has run, so their SQL can't change it. A car without a `Data_Car_Buckets` row isn't in it, and the log says so ("car packs' cars are in the Modded category too (bucket 41); not ...").
+
+FH2 has one category per car, and a second `Data_Car_Buckets` row for a car has the Autoshow list it twice, so the platform leaves that table as it is. Modded is a `CarBuckets` row of its own: the next free Id, and its own parent, which keeps it off the championships' category pages. Its name is `CarBuckets.str`'s key `0xFF00`, in each language's words. The cars in each category are in a table of the platform's, `PlatformCarBuckets`: every `Data_Car_Buckets` row, and a row in Modded for each pack car.
+
+The Autoshow's and garages' CAR TYPE filter works on the cars a list has loaded, by their `CarBucket`, which for a pack car is its own category. So the platform hooks it twice: where it hides a category that no car in the list is in, and where it tests a car against the categories picked, where a pack car counts as Modded's too ([game-notes.md](game-notes.md#sites-the-platform-hooks)). Pages that open on one category (Horizon Recommends and the like) ask the database instead, and the platform has them ask `PlatformCarBuckets`, which gives the same cars for every category but Modded. So every other category lists the same cars as before, and no car is listed twice. If the filter couldn't be hooked (its code doesn't match the exe, say), Modded isn't in it, and `platform.log` says why ("[Modded cars] off: ...").
+
+Each pack car is also in the category of the game it came from, listed after Modded: Forza Horizon 6, Forza Horizon 5, Forza Motorsport, each one only when a car comes from it. A car's game is its `[car]` section's `source = fh5` or `source = fm`, else Forza Horizon 6 when it has an `fh6 =` line (the importer's FH6 cars, which have no `source`, or an FH6 mod's, whose `source` is the mod's name). A car with neither, a pack made by hand, is only in Modded. The games' names are their titles, `CarBuckets.str`'s keys `0xFF01` to `0xFF03`, the same in every language. The filter's picks are one list of categories, so picking Modded or a game with another category gives the cars of either, not the cars in both; a class or drive filter does narrow them.
 
 ### The model
 
@@ -116,7 +191,31 @@ The carbin has to be stored in the zip so its bytes stay where the list says: st
 
 ### The thumbnail
 
-With `Thumbnail` set to `game:\Media\Stripped\RC1\Thumbnail_<car>.png`, the game reads `Stripped\RC1\Thumbnail_<car>_Big.swatchbin` (816 x 459, the Autoshow's large picture) and `_Small.swatchbin` (192 x 108, the car lists) from the pack, where it would read them in `RC1.zip`. The format is in [game-notes.md](game-notes.md#thumbnails). Keep the large one's top left empty, as the game's are: the Autoshow writes the make and model over it.
+With `Thumbnail` set to `game:\Media\Stripped\RC1\Thumbnail_<car>.png`, the game reads `Stripped\RC1\Thumbnail_<car>_Big.swatchbin` (816 x 459, the Autoshow's large picture) and `_Small.swatchbin` (192 x 108, the car lists) from the pack, where it would read them in `RC1.zip`. The format is in [game-notes.md](game-notes.md#thumbnails). Keep the large one's top left empty, as the game's are: the Autoshow writes the make and model over it. The colours are premultiplied by the alpha, as in the game's own thumbnails and maker logos: the game adds a pixel's colour in full and lets the ground through by one less its alpha, so a picture written with straight alpha gets a bright ragged edge.
+
+### The garage shots
+
+The pictures of a car in MY CARS aren't the thumbnail: the game renders them itself when the car joins the garage, a big one (816 x 459) and a small one (192 x 108), and keeps them in the save. Their cameras are in the game's `media\ThumbnailCamSettings.xml`, a line for a car's Id and each picture:
+
+```xml
+<Thumb ordinal="414" size="big" posx="14.060672" posy="1.670001" posz="-15.410594" facex="-0.649602" facey="0.028570" facez="0.759737" fov="18.681919" roll="0.000000"/>
+```
+
+A car with no line gets the one for `ordinal="-1"`, which is placed for a car about 4.5 m long. The game has lines of its own for 394 of its cars (the bus above is moved 12 m back), but a pack's car has none, so a truck or a bus shows its cab and a wheel. A pack can't bring the file itself: there is one for all cars, and a car's Id is only known on the install.
+
+So a pack gives a car's cameras in `pack.ini`, as the eight numbers of a line in its order (`posx posy posz facex facey facez fov roll`), with spaces or commas between:
+
+```ini
+[car MER_Unimog17]
+garage_camera_big = 8.520548 1.213333 -10.089935 -0.649602 0.028570 0.759737 18.681919 0.000000
+garage_camera_small = 18.296339 0.873712 6.145528 -0.945910 0.041978 -0.321702 11.680755 -0.217202
+```
+
+Once the cars have their Ids, the platform adds the lines to the list the game would read (mediaoverride's, mediapc's or the game's own) and writes the result to this Azimuth folder's own layer, or with Extra Options to `eo-media`, where the game reads it first. It's written before the game is given its database, which the game opens before it reads the cameras, so a new car has its cameras from the first start. Either key can be left out: that picture keeps the game's usual camera, as it does when the numbers aren't a camera (not eight numbers, no direction, an angle outside 1 to 120 degrees); the log says which. A platform before this one ignores the keys.
+
+The scene the cameras look at: the car's front points to +x and up is +y, in metres; the car stands with its centre of mass over the origin (not the middle of its body), lifted by its ride height. `pos` is where the camera is, `face` the way it looks, `fov` the picture's vertical angle in degrees, `roll` in degrees; the picture is 16:9. The game's usual cameras are `5.691259 0.714395 -6.314502 -0.649602 0.028570 0.759737 18.681919 0` (big) and `10.195738 0.446348 3.172843 -0.945910 0.041978 -0.321702 11.680755 -0.217202` (small): moving a camera back along its `face` and sideways until the car is in the middle is what the game's own lines do.
+
+A picture the game has already rendered for a car in the garage stays as it is in the save. If a mod sets `ThumbnailCamSettings.xml` itself (`set_file`), the platform leaves that file alone and says so in the log. With Extra Options, a mod of Extra Options' with the file of its own keeps it, and the packs' cars get the game's usual camera.
 
 ### Other files
 

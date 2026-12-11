@@ -1,12 +1,14 @@
 // The Ids car packs' cars are given: what's taken in the database being built on and by the SQL that
 // runs with the packs', and the lowest free Id for a new car (car_ids.hpp says how).
 #include "car_ids.hpp"
+#include "spacers.hpp"
 #include "text.hpp"
 
 #include "sqlite3.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 
@@ -51,6 +53,68 @@ std::string key_column(sqlite3* db, const std::string& table) {
 
 bool exec(sqlite3* db, const std::string& sql) { return sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK; }
 
+// JSON, as much as Extra Options' database.json needs: positions in the text `t`.
+std::size_t spaces(const std::string& t, std::size_t i) {
+    while (i < t.size() && (t[i] == ' ' || t[i] == '\t' || t[i] == '\r' || t[i] == '\n')) ++i;
+    return i;
+}
+// One past the string whose opening quote is at `i`.
+std::size_t string_end(const std::string& t, std::size_t i) {
+    for (++i; i < t.size() && t[i] != '"'; ++i)
+        if (t[i] == '\\') ++i;
+    return std::min(i + 1, t.size());
+}
+// One past the value that starts at `i`.
+std::size_t value_end(const std::string& t, std::size_t i) {
+    if (i >= t.size()) return t.size();
+    if (t[i] == '"') return string_end(t, i);
+    if (t[i] == '{' || t[i] == '[') {
+        int depth = 0;
+        for (; i < t.size(); ++i) {
+            const char c = t[i];
+            if (c == '"') i = string_end(t, i) - 1;
+            else if (c == '{' || c == '[') ++depth;
+            else if ((c == '}' || c == ']') && --depth == 0) return i + 1;
+        }
+        return t.size();
+    }
+    while (i < t.size() && t[i] != ',' && t[i] != '}' && t[i] != ']') ++i;
+    return i;
+}
+// f(name, where its value starts) for each member of the object at `open`.
+template <class F>
+void members(const std::string& t, std::size_t open, F&& f) {
+    if (open >= t.size() || t[open] != '{') return;
+    for (std::size_t i = spaces(t, open + 1); i < t.size() && t[i] == '"';) {
+        const std::size_t e = string_end(t, i);
+        const std::string name = t.substr(i + 1, e - i - 2);
+        std::size_t v = spaces(t, e);
+        if (v >= t.size() || t[v] != ':') return;
+        v = spaces(t, v + 1);
+        f(name, v);
+        i = spaces(t, value_end(t, v));
+        if (i < t.size() && t[i] == ',') i = spaces(t, i + 1);
+    }
+}
+// f(where it starts) for each element of the array at `open`.
+template <class F>
+void elements(const std::string& t, std::size_t open, F&& f) {
+    if (open >= t.size() || t[open] != '[') return;
+    for (std::size_t i = spaces(t, open + 1); i < t.size() && t[i] != ']';) {
+        f(i);
+        i = spaces(t, value_end(t, i));
+        if (i >= t.size() || t[i] != ',') break;
+        i = spaces(t, i + 1);
+    }
+}
+// A whole number at `i`, bare or in a string.
+bool whole_number(const std::string& t, std::size_t i, int64_t& n) {
+    if (i < t.size() && t[i] == '"') ++i;
+    if (i >= t.size() || !(std::isdigit(static_cast<unsigned char>(t[i])) || t[i] == '-')) return false;
+    n = std::strtoll(t.c_str() + i, nullptr, 10);
+    return true;
+}
+
 // Who has a key: the database built on (-1), or a source.
 struct Owner {
     int source = -1;
@@ -94,6 +158,55 @@ std::vector<std::string> split_statements(const std::string& sql) {
     return out;
 }
 
+EoDatabase read_eo_database(const std::string& text) {
+    EoDatabase out;
+    const std::size_t from = text.rfind("\xEF\xBB\xBF", 0) == 0 ? 3 : 0;   // a byte order mark
+    std::size_t tables = std::string::npos;
+    members(text, spaces(text, from), [&](const std::string& name, std::size_t v) {
+        if (name == "tables" && v < text.size() && text[v] == '{') tables = v;
+    });
+    // The policy, wherever the file says it (format 2 has it in "policy").
+    for (std::size_t at = text.find("\"id_conflicts\""); at != std::string::npos; at = text.find("\"id_conflicts\"", at + 1))
+        if (const std::size_t c = spaces(text, at + 14); c < text.size() && text[c] == ':') {
+            out.last_wins = text.compare(spaces(text, c + 1), 11, "\"last_wins\"") == 0;
+            break;
+        }
+    if (tables == std::string::npos) return out;
+    out.read = true;
+    members(text, tables, [&](const std::string& table, std::size_t spec) {
+        const std::string lt = lower(table);
+        const bool car_keyed = by_car(lt);
+        if (!car_keyed && !by_thousands(lt)) return;
+        std::vector<std::string> key;
+        std::vector<std::size_t> arrays;   // "insert" and any other rows it has
+        members(text, spec, [&](const std::string& n, std::size_t v) {
+            if (n == "key")
+                elements(text, v, [&](std::size_t e) {
+                    if (text[e] == '"') key.push_back(lower(text.substr(e + 1, string_end(text, e) - e - 2)));
+                });
+            else if (v < text.size() && text[v] == '[')
+                arrays.push_back(v);
+        });
+        if (key.size() != 1) return;   // no key, or one of several columns: its rows don't replace others by an Id
+        for (const std::size_t a : arrays)
+            elements(text, a, [&](std::size_t row) {
+                members(text, row, [&](const std::string& column, std::size_t v) {
+                    int64_t k = 0;
+                    if (lower(column) != key[0] || !whole_number(text, v, k)) return;
+                    const int64_t car = car_keyed ? k : k >= 0 ? k / 1000 : -1;
+                    if (!in_pack_range(car)) return;
+                    if (lt == "data_car") {
+                        if (std::find(out.cars.begin(), out.cars.end(), k) == out.cars.end()) out.cars.push_back(k);
+                    } else {
+                        out.rows.emplace(car, table + " " + std::to_string(k));
+                    }
+                });
+            });
+    });
+    for (const int64_t c : out.cars) out.rows.erase(c);   // its own cars are said as cars
+    return out;
+}
+
 std::vector<Outcome> plan(sqlite3* base, const std::string& shown, const std::vector<Source>& sources,
                           const std::map<std::string, int64_t>& record, const std::map<int64_t, Reserved>& reserved) {
     std::vector<Outcome> out(sources.size());
@@ -120,6 +233,7 @@ std::vector<Outcome> plan(sqlite3* base, const std::string& shown, const std::ve
             copied = sqlite3_backup_step(b, -1) == SQLITE_DONE;
             copied = sqlite3_backup_finish(b) == SQLITE_OK && copied;
         }
+        if (copied) sqlite3_exec(db, kSpacerTablesSql, nullptr, nullptr, nullptr);   // as the real copy has them (database.cpp)
     }
     std::set<std::string> names; // lower-case media names
     std::map<int64_t, Owner> by_id, by_block; // a car's own Id, and <Id> * 1000 + n: who has it
@@ -246,6 +360,7 @@ std::vector<Outcome> plan(sqlite3* base, const std::string& shown, const std::ve
         std::vector<std::pair<std::string, int64_t>> ids, fresh;
         std::map<int64_t, std::string> mine; // Id -> which of this pack's cars has it
         std::vector<std::string> wishes;     // warnings about Ids asked for, kept unless the pack is left out
+        std::vector<std::pair<std::string, int64_t>> moved;   // cars moved off a recorded Id, with that Id
         // The warning that `car` asks for Id `want` but is given `id`, saying why it can't have `want` (its
         // keys taken by someone other than `owner`): a whole sentence for each reason.
         const auto not_wanted = [&](const std::string& car, int64_t want, int64_t id, int owner) -> std::string {
@@ -291,7 +406,24 @@ std::vector<Outcome> plan(sqlite3* base, const std::string& shown, const std::ve
                                             : later("{0}'s Id, {1}, is taken now: {2}'s SQL adds {3}.",
                                                     {car, std::to_string(r->second), whose(*t), t->what});
                 } else if (const auto x = reserved.find(r->second); x != reserved.end() && x->second.shared) {
-                    problem = later("{0}'s Id, {1}, is taken now: {2} has {3}.", {car, std::to_string(r->second), "Extra Options", x->second.what});
+                    // Its rows would be the mod's (last wins), so it's moved, as a new car is given an Id.
+                    int64_t id = want && want != r->second && free_for(want, self) ? want : 0;
+                    if (!id) {
+                        id = kFirstPackCar;
+                        while (id < kFirstHandMade && (asked.count(id) || !free_for(id, -2))) ++id;
+                    }
+                    if (id >= kFirstHandMade) {
+                        problem = later("{0}'s Id, {1}, is taken now: {2} has {3}, and no other car Id from {4} to {5} is free.",
+                                        {car, std::to_string(r->second), "Extra Options", x->second.what, std::to_string(kFirstPackCar),
+                                         std::to_string(kFirstHandMade - 1)});
+                    } else {
+                        wishes.push_back(later("{0} was car {1}, but Extra Options has {2}, which would replace that car's rows, so it's "
+                                               "car {3} from now on. A {0} bought before is no longer in the garage (the saves are "
+                                               "copied first).",
+                                               {car, std::to_string(r->second), x->second.what, std::to_string(id)}));
+                        ids.emplace_back(car, id), fresh.emplace_back(car, id), mine[id] = car;
+                        moved.emplace_back(car, r->second);
+                    }
                 } else {
                     ids.emplace_back(car, r->second), mine[r->second] = car;
                     if (x != reserved.end())
@@ -331,6 +463,7 @@ std::vector<Outcome> plan(sqlite3* base, const std::string& shown, const std::ve
         }
         o.ids   = std::move(ids);
         o.given = std::move(fresh);
+        o.moved = std::move(moved);
     }
     return out;
 }

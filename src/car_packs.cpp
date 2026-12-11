@@ -35,6 +35,11 @@
 // engine_sound when its synth is complete, plays engine_synth for it, and gives the game engine_sound_base's events.
 // Without such a mod the car plays its stock engine_sound_base; a real base car keeps its own sound either way.
 //
+// A car can have cameras of its own for the pictures the game renders of it for MY CARS (pack.ini [car]:
+// garage_camera_big, garage_camera_small; garage_cameras.hpp). The game has one list of them for all cars, by car Id,
+// so once the cars have their Ids the platform adds the packs' lines to the game's ThumbnailCamSettings.xml and puts the
+// result in the layer, or with Extra Options in eo-media (write_garage_cameras).
+//
 // With Extra Options loaded (platform 2.9.0, eo_packs), Extra Options mounts mediaoverride and mediapc itself and the
 // platform chains its file lookup behind Extra Options' (media_overrides.cpp). The packs' mirrors are the same, and
 // their merged zipmanifest.xml goes to a folder of its own, T:\fh2-platform\eo-media, mounted ahead of everything else;
@@ -42,7 +47,9 @@
 // and carbin cache then, so a pack with a file that's also at the same game path in <Mount>\mediaoverride, \mediapc or
 // a mod of Extra Options' is left out whole: that copy could be read with the pack's zip line. The packs' SQL isn't run
 // yet in this mode, so their cars aren't in the game database.
+#include "car_buckets.hpp"   // pack_car_game
 #include "car_ids.hpp"
+#include "garage_cameras.hpp"
 #include "platform.hpp"
 #include "sound_strings.hpp"
 #include "text.hpp"
@@ -267,6 +274,10 @@ void read_pack_ini(CarPack& pack) {
             pack.car_names.push_back(ini_text(buf));
             GetPrivateProfileStringW(s, L"id", L"", buf, 1024, ini.c_str());
             pack.wanted_ids.push_back(narrow(buf));
+            GetPrivateProfileStringW(s, L"fh6", L"", buf, 1024, ini.c_str());
+            const bool has_fh6 = buf[0] != 0;
+            GetPrivateProfileStringW(s, L"source", L"", buf, 1024, ini.c_str());
+            pack.games.push_back(pack_car_game(narrow(buf), has_fh6));
             CarPack::EngineSound es;
             es.car = car;
             GetPrivateProfileStringW(s, L"engine_sound", L"", buf, 1024, ini.c_str());
@@ -287,6 +298,19 @@ void read_pack_ini(CarPack& pack) {
                 else
                     pack.engine_sounds.push_back(es);
             }
+            CarPack::GarageCamera gc;
+            gc.car = car;
+            GetPrivateProfileStringW(s, L"garage_camera_big", L"", buf, 1024, ini.c_str());
+            const std::string big = narrow(buf);
+            GetPrivateProfileStringW(s, L"garage_camera_small", L"", buf, 1024, ini.c_str());
+            const std::string small = narrow(buf);
+            gc.has_big   = !big.empty() && garage_cameras::parse(big, gc.big);
+            gc.has_small = !small.empty() && garage_cameras::parse(small, gc.small);
+            if (gc.has_big != !big.empty() || gc.has_small != !small.empty())
+                plog("car packs: " + pack.name + ": " + car + "'s garage_camera_" + (gc.has_big != !big.empty() ? "big" : "small") +
+                     " isn't eight numbers a camera can have (posx posy posz facex facey facez fov roll); that picture of it is "
+                     "taken with the game's usual camera");
+            if (gc.has_big || gc.has_small) pack.garage_cameras.push_back(gc);
         } else {
             plog("car packs: " + pack.name + ": pack.ini's [" + section + "] isn't a car's media name; left out");
         }
@@ -539,23 +563,6 @@ std::size_t json_value(const std::string& t, const std::string& key, std::size_t
     return std::string::npos;
 }
 
-// One past the closing bracket of the JSON object or array that starts at `open` (strings skipped), or the text's end.
-std::size_t json_end(const std::string& t, std::size_t open) {
-    int depth = 0;
-    for (std::size_t i = open; i < t.size(); ++i) {
-        const char c = t[i];
-        if (c == '"') {
-            for (++i; i < t.size() && t[i] != '"'; ++i)
-                if (t[i] == '\\') ++i;
-        } else if (c == '{' || c == '[') {
-            ++depth;
-        } else if ((c == '}' || c == ']') && --depth == 0) {
-            return i + 1;
-        }
-    }
-    return t.size();
-}
-
 int packs_in_fh2_cars() {
     std::error_code ec;
     int n = 0;
@@ -659,12 +666,18 @@ const EoDecision& eo_decision() {
 bool eo_packs() { return eo_decision().on; }
 
 // Extra Options runs its mods' database.json on the database the game has opened, which with the packs is theirs: a
-// row it inserts with a pack car's Id would be refused, moved or shared, as that mod's policy says. So the cars its
-// turned-on mods insert in the packs' range are read from the text here: Data_Car's "insert" rows' "Id".
+// row it inserts with a key a pack car's rows have would be refused, moved or shared, as that mod's policy says. So
+// the car Ids its turned-on mods' rows are keyed by in the packs' range are read from the text here
+// (car_ids::read_eo_database): the cars its Data_Car rows add, and the cars whose rows it writes without adding the
+// car (a mod of shared records can write a car's body, parts and physics, for cars of its other mods).
 // shortcut: reads Extra Options' format 2 (tables by name); a format 1 file reserves nothing, as before this was added.
 std::map<int64_t, car_ids::Reserved> eo_mod_car_ids() {
     constexpr auto npos = std::string::npos;
     std::map<int64_t, car_ids::Reserved> out;
+    const auto reserve = [&](int64_t id, const std::string& what, bool shared) {
+        auto [at, fresh] = out.emplace(id, car_ids::Reserved{what, shared});
+        if (!fresh && shared && !at->second.shared) at->second = {what, true};   // the one that shares rows says why
+    };
     for (const EoMod& m : eo_mods(true)) {
         // Its database: the one mod.json names (null for none), else database.json.
         fs::path file = m.root / L"database.json";
@@ -673,27 +686,29 @@ std::map<int64_t, car_ids::Reserved> eo_mod_car_ids() {
                 if (manifest[v] != '"') continue;
                 file = m.root / widen(manifest.substr(v + 1, manifest.find('"', v + 1) - v - 1));
             }
-        const std::string t     = read_all(file);
-        const std::size_t tables = json_value(t, "tables", 0, t.size());
-        if (tables == npos || t[tables] != '{') continue;
-        const std::size_t table = json_value(t, "Data_Car", tables, json_end(t, tables));
-        if (table == npos || t[table] != '{') continue;
-        const std::size_t rows = json_value(t, "insert", table, json_end(t, table));
-        if (rows == npos || t[rows] != '[') continue;
-        const std::size_t end    = json_end(t, rows);
-        const std::size_t policy = json_value(t, "id_conflicts", 0, t.size());
-        const bool shared        = policy != npos && t.compare(policy, 11, "\"last_wins\"") == 0;
+        const car_ids::EoDatabase d = car_ids::read_eo_database(read_all(file));
+        if (!d.read) continue;
+        const std::string sharing = d.last_wins ? ", sharing rows by Id (id_conflicts last_wins)" : "";
         std::string list;
-        for (std::size_t v = json_value(t, "Id", rows, end); v != npos; v = json_value(t, "Id", v, end)) {
-            const long long id = std::strtoll(t.c_str() + v, nullptr, 10);
-            if (id < car_ids::kFirstPackCar || id >= car_ids::kFirstHandMade) continue;
-            auto [at, fresh] = out.emplace(id, car_ids::Reserved{"Data_Car " + std::to_string(id) + " in its mod " + m.name, shared});
-            if (!fresh) at->second.shared = at->second.shared || shared;
+        for (const int64_t id : d.cars) {
+            reserve(id, "Data_Car " + std::to_string(id) + " in its mod " + m.name, d.last_wins);
             list += (list.empty() ? "" : ", ") + std::to_string(id);
         }
         if (!list.empty())
-            plog("car packs: Extra Options' mod " + m.name + " adds car(s) with Id " + list + (shared ? ", sharing rows by Id (id_conflicts last_wins)" : "") +
-                 "; no new pack car is given one of those");
+            plog("car packs: Extra Options' mod " + m.name + " adds car(s) with Id " + list + sharing + "; no new pack car is given one of those");
+        if (d.rows.empty()) continue;
+        for (const auto& [id, row] : d.rows) reserve(id, row + " in its mod " + m.name, d.last_wins);
+        // The Ids as runs: "3000-3007, 3009".
+        std::string runs;
+        for (auto i = d.rows.begin(); i != d.rows.end();) {
+            auto j = i;
+            while (std::next(j) != d.rows.end() && std::next(j)->first == j->first + 1) ++j;
+            runs += (runs.empty() ? "" : ", ") + std::to_string(i->first) + (j != i ? "-" + std::to_string(j->first) : "");
+            i = std::next(j);
+        }
+        plog("car packs: Extra Options' mod " + m.name + " writes rows of " + std::to_string(d.rows.size()) +
+             " car(s) it doesn't add, such as " + d.rows.begin()->second + sharing + ": " + runs +
+             "; no new pack car is given one of those Ids" + (d.last_wins ? ", and a pack car that has one is given another" : ""));
     }
     return out;
 }
@@ -708,6 +723,7 @@ namespace {
 
 // eo-media is the platform's alone, and is read ahead of every other folder: anything in it but what this build writes
 // there is removed, so the game never reads a file there that another build or tool left. Its own: zipmanifest.xml,
+// ThumbnailCamSettings.xml with the packs' garage cameras (write_garage_cameras),
 // the merged audio\fmodanthem\durango\MasterBank.strings.bank (write_sound_strings), and in Stripped the database
 // (kept from one start to the next, so it's only built again when something changed), the copy of the car Ids' record.
 // The cars' names (Stripped\StringTables) go at every start and are written again.
@@ -728,7 +744,7 @@ void clean_eo_media() {
     const fs::path dir = eo_media();
     std::error_code ec;
     fs::create_directories(dir, ec);
-    sweep(dir, {"zipmanifest.xml"}, {"stripped", "audio"});
+    sweep(dir, {"zipmanifest.xml", "thumbnailcamsettings.xml"}, {"stripped", "audio"});
     sweep(dir / L"Stripped", {"gamedbrc.slt", "platform-car-ids.txt"}, {});
     sweep(dir / L"audio", {}, {"fmodanthem"});
     sweep(dir / L"audio" / L"fmodanthem", {}, {"durango"});
@@ -1012,18 +1028,33 @@ std::string sound_strings_line(const fs::path& out, const std::string& data) {
     return lower(narrow(out.wstring())) + "\t" + crc + "\t" + std::to_string(data.size());
 }
 
-// The bank at `out` is one this platform wrote (and nobody has changed since).
-bool own_sound_strings(const fs::path& out) {
+// The file at `out` is one this platform wrote (and nobody has changed since), by `record`'s lines.
+bool own_copy(const fs::path& record_file, const fs::path& out) {
     std::error_code ec;
     if (!fs::is_regular_file(out, ec)) return false;
     const std::string line = sound_strings_line(out, read_all(out));
-    std::istringstream record{read_all(sound_strings_record())};
+    std::istringstream record{read_all(record_file)};
     for (std::string l; std::getline(record, l);) {
         if (!l.empty() && l.back() == '\r') l.pop_back();
         if (l == line) return true;
     }
     return false;
 }
+
+// And the record of one just written: it keeps the other folder's line (eo-media or the layer, whichever this session
+// didn't use).
+void record_copy(const fs::path& record_file, const fs::path& out, const std::string& data) {
+    std::string record = sound_strings_line(out, data) + "\r\n";
+    std::istringstream old{read_all(record_file)};
+    const std::string me = lower(narrow(out.wstring())) + "\t";
+    for (std::string l; std::getline(old, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (!l.empty() && l.rfind(me, 0) != 0) record += l + "\r\n";
+    }
+    write_all(record_file, record);
+}
+
+bool own_sound_strings(const fs::path& out) { return own_copy(sound_strings_record(), out); }
 
 void remove_sound_strings(const fs::path& out, const std::string& why) {
     std::error_code ec;
@@ -1149,20 +1180,95 @@ void write_sound_strings(const fs::path& root, bool eo) {
         plog("car packs: couldn't write " + narrow(out.wstring()) + " (error " + std::to_string(GetLastError()) + ")");
         return;
     }
-    // The record keeps the other folder's line (eo-media or the layer, whichever this session didn't use).
-    std::string record = sound_strings_line(out, merged) + "\r\n";
-    std::istringstream old{read_all(sound_strings_record())};
-    const std::string me = lower(narrow(out.wstring())) + "\t";
-    for (std::string l; std::getline(old, l);) {
-        if (!l.empty() && l.back() == '\r') l.pop_back();
-        if (!l.empty() && l.rfind(me, 0) != 0) record += l + "\r\n";
-    }
-    write_all(sound_strings_record(), record);
+    record_copy(sound_strings_record(), out, merged);
     plog("car packs: wrote " + where + " from " + narrow(base.wstring()) + " with " + std::to_string(added) +
          " pack sound path(s) added");
 }
 
+// The game's list of thumbnail cameras, and the record of the copies the platform wrote (as the sound strings').
+const wchar_t* const kGarageCameras = L"ThumbnailCamSettings.xml";
+fs::path garage_cameras_record() { return temp_drive() / L"fh2-platform" / L"garage-cameras.txt"; }
+
+// `mine_alone`: eo-media, where no file is anyone else's.
+void remove_garage_cameras(const fs::path& out, bool mine_alone, const std::string& why) {
+    std::error_code ec;
+    if (!fs::exists(out, ec)) return;
+    if (!mine_alone && !own_copy(garage_cameras_record(), out)) return;   // a mod's (set_file): its own business
+    if (fs::remove(out, ec)) plog("car packs: " + why + "; removed the platform's ThumbnailCamSettings.xml");
+}
+
 } // namespace
+
+// The game renders a car's pictures for MY CARS with the cameras in game:\media\ThumbnailCamSettings.xml: a line for
+// the car's Id and each picture, else the line for every other car, which suits a car about 4.5 m long (a pack's
+// Unimog showed its cab and one wheel, 8 Dec 2026). A pack's car can't be in the game's file, and no pack can bring
+// the file: there's one for all cars, and a car's Id is only known here. So a pack names its cars' cameras in pack.ini,
+// and their lines are added to the list the game would read otherwise (mediaoverride's, mediapc's or media's), the
+// result going ahead of it. `cars` are the pack cars with an Id this session; the game opens its database, which waits
+// for this, before it reads the list (garage_cameras.hpp). Written only when it changes.
+void write_garage_cameras(const std::vector<std::pair<std::string, int64_t>>& cars) {
+    if (!(instance_layer() || eo_packs())) return;
+    const bool eo      = eo_packs();
+    const fs::path out = (eo ? eo_media() : instance_media()) / kGarageCameras;
+    std::error_code ec;
+    std::vector<garage_cameras::Entry> entries;
+    std::vector<std::string> shown;
+    for (const auto& pack : g_packs) {
+        if (pack.left_out) continue;
+        for (const auto& gc : pack.garage_cameras) {
+            const auto car = std::find_if(cars.begin(), cars.end(), [&](const auto& c) { return lower(c.first) == lower(gc.car); });
+            if (car == cars.end()) continue;   // no Id this session (its pack's SQL was left out): it isn't in the game
+            const auto taken = [&](bool big) {
+                return std::any_of(entries.begin(), entries.end(), [&](const auto& e) { return e.id == car->second && e.big == big; });
+            };
+            if (taken(true) || taken(false)) continue;   // the same car in two packs: the first one's, as its zip's
+            if (gc.has_big) entries.push_back({car->second, true, gc.big});
+            if (gc.has_small) entries.push_back({car->second, false, gc.small});
+            shown.push_back(pack.name + ": " + gc.car + " (car " + std::to_string(car->second) + "), " +
+                            (gc.has_big && gc.has_small ? "both pictures" : gc.has_big ? "the big picture" : "the small picture"));
+        }
+    }
+    if (entries.empty()) return remove_garage_cameras(out, eo, "no pack car in the game has a garage camera of its own");
+    const std::string where = temp_drive_spelling(out.parent_path()) + "ThumbnailCamSettings.xml";
+    if (eo) {
+        for (const EoMod& m : eo_mods())
+            if (fs::is_regular_file(m.media / kGarageCameras, ec)) {
+                plog("car packs: Extra Options' mod " + m.name + " has a ThumbnailCamSettings.xml of its own, which the packs' would "
+                     "hide; the packs' cars keep the game's usual garage camera");
+                return remove_garage_cameras(out, true, "an Extra Options mod has its own");
+            }
+    } else if (fs::exists(out, ec) && !own_copy(garage_cameras_record(), out)) {
+        plog("car packs: left " + where + " as it is: the platform didn't write it (a mod's file); the packs' cars keep the camera "
+             "it gives them");
+        return;
+    }
+    fs::path base;
+    for (const char* dir : {"mediaoverride", "mediapc", "media"})
+        if (fs::is_regular_file(game_mount() / dir / kGarageCameras, ec)) {
+            base = game_mount() / dir / kGarageCameras;
+            break;
+        }
+    std::size_t replaced     = 0;
+    const std::string merged = base.empty() ? std::string{} : garage_cameras::merge(read_all(base), entries, &replaced);
+    if (merged.empty()) {
+        plog("car packs: couldn't read the game's ThumbnailCamSettings.xml" + (base.empty() ? std::string{} : " (" + narrow(base.wstring()) + ")") +
+             "; the packs' cars keep the game's usual garage camera");
+        return remove_garage_cameras(out, eo, "the game's couldn't be read");
+    }
+    const std::string count = std::to_string(shown.size()) + " pack car(s)";
+    if (read_all(out) == merged) {
+        plog("car packs: " + where + " unchanged (garage cameras for " + count + ")");
+        return;
+    }
+    if (!write_all(out, merged)) {
+        plog("car packs: couldn't write " + narrow(out.wstring()) + " (error " + std::to_string(GetLastError()) + ")");
+        return;
+    }
+    record_copy(garage_cameras_record(), out, merged);
+    plog("car packs: wrote " + where + " from " + narrow(base.wstring()) + " with garage cameras for " + count +
+         (replaced ? " (" + std::to_string(replaced) + " line(s) of the list's own replaced)" : std::string{}));
+    for (const auto& s : shown) plog("car packs:   " + s);
+}
 
 void prepare_car_packs() {
     std::error_code ec;
@@ -1205,6 +1311,10 @@ void prepare_car_packs() {
     write_manifest(eo ? eo_media() : instance_media());
     write_sound_strings(eo ? eo_media() : instance_media(), eo);
     write_engine_synths();
+    // The cameras' lines need the cars' Ids, so they're written with the database; with none to write, the list from a
+    // session that had some goes now (the database may have nothing to do this time).
+    if (std::none_of(g_packs.begin(), g_packs.end(), [](const CarPack& p) { return !p.left_out && !p.garage_cameras.empty(); }))
+        write_garage_cameras({});
 }
 
 // <sound name> TAB <base car's sound name> TAB <folder> TAB <.synth name without extension> TAB <pack> TAB <car's media

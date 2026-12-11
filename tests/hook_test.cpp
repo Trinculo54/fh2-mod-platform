@@ -15,7 +15,9 @@
 // mediaoverride to it. "changed-code": as "plain", but
 // one of the game functions the media overrides use has a changed byte, so
 // they must leave the game's file lookup alone. "crash": a hooked function
-// crashes, and the report has to list the hooks.
+// crashes, and the report has to list the hooks. "spacers": no mods, and
+// mediaoverride's database has car packs' wheel spacers, so the platform's
+// three hooks for them go in and are run on the game's code (check_spacers).
 //
 // Azimuth 1.0.1 runs other Forza games too, with the same exe name and base
 // address (platform 2.8.0). "other-game": the exe mapped is another game's
@@ -649,7 +651,7 @@ static void check_eo_packs(const std::wstring& phase, char* game) {
     }
     log = slurp(L"fh2-mods\\platform.log");
     std::printf("---- platform.log\n%s----\n", log.c_str());
-    CHECK(has(log, "FH2 Mod Platform 2.9.3 (API 12)"));
+    CHECK(has(log, "FH2 Mod Platform 2.9.4 (API 12)"));
     CHECK(has(log, "media overrides: Extra Options is here, so mediaoverride is left to it"));
     std::printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
     std::fflush(stdout);
@@ -673,9 +675,197 @@ static LONG WINAPI after_crash(EXCEPTION_POINTERS*) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+// ---- wheel spacers (src/spacers.cpp), on the game's own code ---------------------------------------------------------
+//
+// "spacers": the database the game reads (mediaoverride's, which the platform leaves alone) has Platform_WheelSpacers
+// with two options for car 3000, so the three hooks go in, on the real code. Then each runs natively:
+//  - The game's sqlite3Prepare (game+0x3CDC0), through the platform's hook. The function it calls first (game+0xEB90,
+//    the memory for its parse state) is a stand-in that notes the statement the game's code was handed and says there
+//    is no memory, so the function goes straight to its end; the two it calls there (game+0xA840, which frees, and
+//    game+0x1ABB0, sqlite3ApiExit, which gives the result) are stand-ins too, and the last one's answer is the test's.
+//  - The two instructions in the car build (game+0x10567FB and game+0x1058645): spacers_drive sets rbp to a frame and
+//    rdi to model data made here and jumps to the instruction, where the platform's hook now is; the game's code right
+//    after it is replaced by a jump to spacers_land, which returns here.
+extern "C" {
+void spacers_alloc();                                          // the stand-in for game+0xEB90
+void spacers_drive(void* site, void* frame, void* model);      // runs one hooked instruction of the car build
+void spacers_land();
+void* spacers_alloc_c(char* frame);
+}
+__asm__(".text\n"
+        ".globl spacers_alloc\n"
+        "spacers_alloc:\n"
+        "    leaq 8(%rsp), %rcx\n"          // sqlite3Prepare's rsp at its call
+        "    jmp spacers_alloc_c\n"
+        ".globl spacers_drive\n"
+        "spacers_drive:\n"
+        "    pushq %rbp\n    pushq %rdi\n    pushq %rsi\n    pushq %rbx\n"
+        "    movq %rdx, %rbp\n"
+        "    movq %r8, %rdi\n"
+        "    jmp *%rcx\n"
+        ".globl spacers_land\n"
+        "spacers_land:\n"
+        "    popq %rbx\n    popq %rsi\n    popq %rdi\n    popq %rbp\n"
+        "    ret\n");
+
+static std::string g_sql_seen[8];
+static int g_sql_bytes[8], g_sql_calls = 0;
+static bool g_prepare_ok = false;
+// sqlite3Prepare keeps zSql and nBytes in its home slots: [rsp+0x98] and [rsp+0xA0] once its frame (0x88) is made.
+void* spacers_alloc_c(char* frame) {
+    if (g_sql_calls < 8) {
+        const char* sql           = *reinterpret_cast<const char**>(frame + 0x98);
+        g_sql_bytes[g_sql_calls]  = *reinterpret_cast<int*>(frame + 0xA0);
+        g_sql_seen[g_sql_calls]   = sql ? sql : "";
+    }
+    ++g_sql_calls;
+    return nullptr;
+}
+static void gs_sql_free(void*, void*) {}
+static int gs_api_exit(void*, int rc) { return g_prepare_ok ? 0 : rc; }
+
+// The game's sqlite3Prepare takes six arguments (db, zSql, nBytes, saveSqlFlag, ppStmt, pzTail). The call here has a
+// seventh that no code may use, a pointer nothing can write through, where the game's caller has whatever its frame
+// holds: a hook that took the function for later SQLite's seven wrote through it and stopped the game (2026-12-08).
+using PrepareFn = int (*)(void* db, const char* sql, int bytes, int save, void** statement, const char** tail, void* nothing);
+// No object with a destructor here: it has __try.
+static bool call_prepare(const char* sql, int bytes, const char** tail, int* rc, DWORD* code, uintptr_t* at) {
+    static char db[0x400];
+    void* statement = nullptr;
+    const auto fn   = reinterpret_cast<PrepareFn>(g_game + 0x3CDC0);
+    __try {
+        *rc = fn(db, sql, bytes, 0, &statement, tail, reinterpret_cast<void*>(0xFFFFFFFF000000FFull));
+        return true;
+    } __except (converter_filter(GetExceptionInformation(), code, at)) {
+        return false;
+    }
+}
+static bool call_drive(char* site, void* frame, void* model, DWORD* code, uintptr_t* at) {
+    __try {
+        spacers_drive(site, frame, model);
+        return true;
+    } __except (converter_filter(GetExceptionInformation(), code, at)) {
+        return false;
+    }
+}
+
+static void check_spacers(char* game) {
+    g_game = game;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(game + reinterpret_cast<const IMAGE_DOS_HEADER*>(game)->e_lfanew);
+    const auto& pd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    CHECK(RtlAddFunctionTable(reinterpret_cast<PRUNTIME_FUNCTION>(game + pd.VirtualAddress), pd.Size / sizeof(RUNTIME_FUNCTION),
+                              reinterpret_cast<DWORD64>(game)));
+    std::string log;
+    for (int i = 0; i < 150; ++i) {
+        log = slurp(L"fh2-mods\\platform.log");
+        if (has(log, "[Wheel spacers] o")) break;
+        Sleep(100);
+    }
+    std::printf("---- platform.log\n%s----\n", log.c_str());
+    CHECK(has(log, "FH2 Mod Platform 2.9.4 (API 12)"));
+    CHECK(has(log, "[Wheel spacers] on: 1 car(s) have wheel spacers as parts under Tires & Rims (Front Track Width, Rear Track "
+                   "Width), from car packs"));
+    CHECK(has(log, "[Wheel spacers] hooked function game+0x3CDC0") && has(log, "[Wheel spacers] hooked instruction game+0x10567FB") &&
+          has(log, "[Wheel spacers] hooked instruction game+0x1058645"));
+    CHECK(!has(log, "[Wheel spacers] off") && !has(log, "[Wheel spacers] can't"));
+
+    // ---- the shop's list: the game's sqlite3Prepare, through the hook
+    stub(game, 0xEB90, reinterpret_cast<const void*>(&spacers_alloc));
+    stub(game, 0xA840, reinterpret_cast<const void*>(&gs_sql_free));
+    stub(game, 0x1ABB0, reinterpret_cast<const void*>(&gs_api_exit));
+    static const char kMark[] = "tail";
+    const char* tail = kMark;
+    int rc           = -1;
+    DWORD code       = 0;
+    uintptr_t at     = 0;
+    // any other statement: handed on as it is
+    const std::string plain = "SELECT Id FROM Data_Car WHERE Id = 3000";
+    bool ok = call_prepare(plain.c_str(), -1, &tail, &rc, &code, &at);
+    if (!ok) std::printf("     sqlite3Prepare stopped: exception 0x%08lX at game+0x%llX\n", code, static_cast<unsigned long long>(at - reinterpret_cast<uintptr_t>(game)));
+    CHECK(ok && rc == 7 && g_sql_calls == 1 && g_sql_seen[0] == plain && g_sql_bytes[0] == -1 && tail == kMark);
+    // a car's parts view, which the game's code refuses here (no memory): the spacers' rows went with it, and then
+    // the game's own statement is prepared instead, with its own length
+    const std::string view = "CREATE VIEW Profile0View_UpgradeParts AS SELECT 0 AS PartEnum, Id AS PartId, Ordinal, IsStock, Level, "
+                             "ManufacturerID, Price, 0 AS IsException FROM List_UpgradeEngine WHERE Ordinal = 3000 UNION SELECT 10 AS "
+                             "PartEnum, Id AS PartId, Ordinal, IsStock, Level, 0, Price, 0 AS IsException FROM List_UpgradeRimSizeFront "
+                             "WHERE Ordinal = 3000";
+    const std::string with = view + " UNION SELECT PartEnum, PartId, Ordinal, IsStock, Level, 0, Price, 1 FROM Platform_WheelSpacers "
+                                    "WHERE Ordinal = 3000";
+    const int bytes = static_cast<int>(view.size()) + 1;
+    ok = call_prepare(view.c_str(), bytes, &tail, &rc, &code, &at);
+    CHECK(ok && rc == 7 && g_sql_calls == 3 && tail == kMark);
+    CHECK(g_sql_seen[1] == with && g_sql_bytes[1] == -1);
+    CHECK(g_sql_seen[2] == view && g_sql_bytes[2] == bytes);
+    Sleep(200);
+    log = slurp(L"fh2-mods\\platform.log");
+    CHECK(has(log, "[Wheel spacers] the game's SQLite refused a car's parts list with the spacers' rows (error 7), so the game's own "
+                   "list is used: no spacers in the shop"));
+    CHECK(!has(log, "a car's parts list was made with the spacers' rows"));
+    // and one the game's code takes: prepared once, with the rows, and the whole statement counts as read
+    g_prepare_ok = true;
+    ok = call_prepare(view.c_str(), -1, &tail, &rc, &code, &at);
+    CHECK(ok && rc == 0 && g_sql_calls == 4 && g_sql_seen[3] == with && g_sql_bytes[3] == -1);
+    CHECK(tail == view.c_str() + view.size());
+    Sleep(200);
+    log = slurp(L"fh2-mods\\platform.log");
+    CHECK(has(log, "[Wheel spacers] a car's parts list was made with the spacers' rows for the first time this session"));
+
+    // ---- the car build: the frame as the build has it (rbp), its parts argument and the car's model data
+    stub(game, 0x1056803, reinterpret_cast<const void*>(&spacers_land));   // right after the first hooked instruction
+    stub(game, 0x105864C, reinterpret_cast<const void*>(&spacers_land));   // and after the second
+    static char frame[0x1000], model[0x200];
+    static int32_t args[0x16C / 4];
+    auto* const copy = reinterpret_cast<int32_t*>(frame + 0x928);
+    for (int i = 0; i < 43; ++i) copy[i] = 1000 + i;
+    copy[22] = 1503000501;   // the front option
+    copy[42] = 1603000501;   // the rear one
+    ok = call_drive(game + 0x10567FB, frame, model, &code, &at);
+    if (!ok) std::printf("     the first instruction stopped: exception 0x%08lX at 0x%llX\n", code, static_cast<unsigned long long>(at));
+    bool rest = true;
+    for (int i = 0; i < 43; ++i) rest = rest && (i == 22 || i == 42 || copy[i] == 1000 + i);
+    CHECK(ok && copy[22] == -1 && copy[42] == -1 && rest);
+    copy[22] = 795001;       // a restrictor plate of the game's stays
+    copy[42] = 23002;        // and so does a motor part
+    ok = call_drive(game + 0x10567FB, frame, model, &code, &at);
+    CHECK(ok && copy[22] == 795001 && copy[42] == 23002);
+
+    args[0] = 3000;
+    for (int i = 0; i < 43; ++i) args[3 + i] = -1;
+    args[3 + 22] = 1503000501;
+    args[3 + 42] = 1603000501;
+    void* args_ptr = args;
+    std::memcpy(frame + 0xDC0, &args_ptr, 8);
+    auto* const front = reinterpret_cast<float*>(model + 0xF4);
+    auto* const rear  = reinterpret_cast<float*>(model + 0xF8);
+    const auto close_to = [](float a, float b) { return a > b - 0.0001f && a < b + 0.0001f; };
+    *front = 1.5f, *rear = 1.6f;
+    ok = call_drive(game + 0x1058645, frame, model, &code, &at);
+    if (!ok) std::printf("     the second instruction stopped: exception 0x%08lX at 0x%llX\n", code, static_cast<unsigned long long>(at));
+    std::printf("     track with both options: %.4f, %.4f\n", static_cast<double>(*front), static_cast<double>(*rear));
+    CHECK(ok && close_to(*front, 1.52f) && close_to(*rear, 1.635f));   // the front track 20 mm wider, the rear 35 mm
+    // the car's stock parts asked for: nothing added, whatever the argument holds
+    reinterpret_cast<char*>(args)[0x168] = 1;
+    *front = 1.5f, *rear = 1.6f;
+    ok = call_drive(game + 0x1058645, frame, model, &code, &at);
+    CHECK(ok && close_to(*front, 1.5f) && close_to(*rear, 1.6f));
+    reinterpret_cast<char*>(args)[0x168] = 0;
+    // another car with those PartIds, and no argument at all: nothing added
+    args[0] = 3001;
+    ok = call_drive(game + 0x1058645, frame, model, &code, &at);
+    CHECK(ok && close_to(*front, 1.5f) && close_to(*rear, 1.6f));
+    args_ptr = nullptr;
+    std::memcpy(frame + 0xDC0, &args_ptr, 8);
+    ok = call_drive(game + 0x1058645, frame, model, &code, &at);
+    CHECK(ok && close_to(*front, 1.5f) && close_to(*rear, 1.6f));
+    Sleep(200);
+    log = slurp(L"fh2-mods\\platform.log");
+    CHECK(has(log, "[Wheel spacers] car 3000: front track 1.500 m -> 1.520 m, rear track 1.600 m -> 1.635 m"));
+    CHECK(log.find("[Wheel spacers] car ") == log.rfind("[Wheel spacers] car "));   // only the build that had them
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 3) {
-        std::printf("usage: azimuth.exe plain|eo|eo-hidden|eo-packs|eo-packs-slow|eo-packs-refused|eo-packs-late|eo-packs-changed|wine-builtin|changed-code|crash|other-game|"
+        std::printf("usage: azimuth.exe plain|eo|eo-hidden|eo-packs|eo-packs-slow|eo-packs-refused|eo-packs-late|eo-packs-changed|spacers|wine-builtin|changed-code|crash|other-game|"
                     "skip-launcher "
                     "<forza_durango_release_final.exe> [--skip-launcher]\n");
         return 2;
@@ -719,6 +909,12 @@ int wmain(int argc, wchar_t** argv) {
     char* game = map_game(argv[2], phase == L"changed-code" || phase == L"eo-packs-changed", other_game, packs);
     CHECK(game != nullptr); // "press Play"
     if (packs && game) check_eo_packs(phase, game);
+    if (phase == L"spacers" && game) {
+        check_spacers(game);
+        std::printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
+        std::fflush(stdout);
+        TerminateProcess(GetCurrentProcess(), fails);
+    }
     if (phase == L"plain") check_fh2game(argv[2]);
     if (eo) {
         Sleep(3000);
@@ -738,7 +934,7 @@ int wmain(int argc, wchar_t** argv) {
     Sleep(200);
     log = slurp(L"fh2-mods\\platform.log");
     std::printf("---- platform.log\n%s----\n", log.c_str());
-    CHECK(has(log, "FH2 Mod Platform 2.9.3 (API 12)"));
+    CHECK(has(log, "FH2 Mod Platform 2.9.4 (API 12)"));
     if (other_game) {
         Sleep(500); // whatever the platform would still do once the game is up
         log = slurp(L"fh2-mods\\platform.log");
