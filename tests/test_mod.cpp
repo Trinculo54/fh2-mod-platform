@@ -6,6 +6,7 @@
 #include "fh2mod_ui.h"
 #include <windows.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <string>
@@ -92,7 +93,8 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
                        "FH2Mod_Slot_2_Is_1, Converter={StaticResource FH2Mod_ShowIf}}\" /></Grid>",
                        "<ContentControl x:Name=\"DefaultHelpPanel\" Style=\"{StaticResource A_Style_ContentControl_DefaultButtonBar}\" />");
     if (api->get_page_slot(g_mod, "Stats", 2) == 0 && api->set_page_slot(g_mod, "Stats", 2, 1) && api->get_page_slot(g_mod, "Stats", 2) == 1 &&
-        !api->set_page_slot(g_mod, "Stats", 16, 1) && !api->focus_page_element(g_mod, "Stats", "FirstItem"))
+        api->set_page_slot(g_mod, "Stats", FH2_PAGE_SLOTS - 1, 1) && !api->set_page_slot(g_mod, "Stats", FH2_PAGE_SLOTS, 1) &&
+        !api->focus_page_element(g_mod, "Stats", "FirstItem"))
         api->log(g_mod, "page slots ok");
     FH2Page other{sizeof other};
     other.key = "Other"; other.title = "Other"; other.tile = "Nope";
@@ -342,6 +344,21 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
             api->page_text_changed(g_mod, "TestMod_Label", nullptr);
             api->page_text_changed(g_mod, "NotThere", nullptr);
             api->log(g_mod, ("page texts: added " + std::to_string(added) + ", the wrong ones " + std::to_string(wrong)).c_str());
+        }
+        // API 12: close_menus only from on_button or a box's on_choose (here: refused); the tile icon on the tile's page,
+        // refused on a page without a tile or for a path that isn't one; open_map and fast_travel need the game's code
+        // (none here), and fast_travel a point
+        if (api->api_version >= 12 && api->size >= offsetof(FH2ModApi, fast_travel) + sizeof api->fast_travel) {
+            const int closed = api->close_menus(g_mod);
+            const int icon   = api->set_page_tile_icon(g_mod, "Stats", "/ForzaUI;component/Textures/Anthem/Icons/PauseMenu/RoadTripProgress.png");
+            const int wrong  = api->set_page_tile_icon(g_mod, "Tools", "/ForzaUI;component/Textures/Anthem/Icons/PauseMenu/RoadTripProgress.png") +
+                              api->set_page_tile_icon(g_mod, "Stats", "<bad>.png") + api->set_page_tile_icon(g_mod, "Missing", "");
+            const float nowhere[3] = {std::nanf(""), 0, 0}, here[3] = {100, 0, 100};
+            const int travel = api->fast_travel(g_mod, nowhere) * 10 + api->fast_travel(g_mod, here);
+            const int map    = api->open_map(g_mod);
+            api->log(g_mod, ("api 12: close_menus " + std::to_string(closed) + ", set_page_tile_icon " + std::to_string(icon) + ", the wrong ones " +
+                             std::to_string(wrong) + ", fast_travel " + std::to_string(travel) + ", open_map " + std::to_string(map))
+                                .c_str());
         }
         api->ui_uses(g_mod, FH2_UI_USES_OWN_SWITCH);
         fh2_helpers_init(api, g_mod);

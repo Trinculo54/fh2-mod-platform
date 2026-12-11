@@ -64,6 +64,9 @@ void pad_layer_start(const FH2ModApi* api);
 
 // Base of the mapped game exe, or nullptr (always, once Azimuth has started another game).
 void* find_game();
+// One function of the platform's own to run as the game's code is found ready, before any mod's wait_for_code returns
+// (hooks.cpp): hooks it makes go in ahead of the mods'. Set it before the game is mapped.
+void set_early_hooks(void (*fn)(void* game));
 constexpr uint32_t kGameSizeOfImage = 0x03A18000u;
 // Copies n bytes, false if any of them can't be read or written; dst may then hold part of the copy,
 // so don't use it. For memory that can change under the platform: the game's image while Azimuth
@@ -327,12 +330,17 @@ int pages_show_hint(FH2Mod* mod, const char* page_key, int index, uint32_t kind)
 // Page texts (API 11): a mod's text for a game page it set with set_file, {Binding FH2Mod_Text_<name>}; and its refresh.
 int pages_add_text(FH2Mod* mod, const char* name, FH2PageTextFn get, void* user);
 void pages_text_changed(FH2Mod* mod, const char* name, void* page);
+int pages_close_menus(FH2Mod* mod);
+int pages_set_tile_icon(FH2Mod* mod, const char* page_key, const char* icon);
+int pages_open_map(FH2Mod* mod);
+int pages_fast_travel(FH2Mod* mod, const float* at);
 int settings_show_box(FH2Mod* mod, const FH2MessageBox* box);
 // Title-screen entries (API 9).
 int title_add(FH2Mod* mod, const FH2TitleEntry* entry);
 const char* title_started_by(FH2Mod* mod);
 // After every fh2mod_init: writes the pages and hooks the game if any mod added a row.
 void settings_start(const FH2ModApi* api);
+void settings_game_language();   // l10n.cpp: the game picked its language: the HUD page again if it was written in another
 
 // The MODS tab (platform 2.5.0): every mod in fh2-mods, loaded or turned off there.
 struct ModEntry {

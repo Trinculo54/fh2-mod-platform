@@ -355,6 +355,11 @@
  * mod adds one), game+0x10768D0; and for the database guard (when the game reads a database a car
  * pack or mod changed), DriveTrainConverter's two type checks at game+0xB99CA0 and 0xB99D74; and for
  * the pause menu's Exit Game tile, the call that makes the menu's navigation grid at game+0xDC6F29
- * and the constructor of a grid's cell at game+0x1400030. */
+ * and the constructor of a grid's cell at game+0x1400030.
+ *
+ * New in 2.9.3: the COMMUNITY tab's FORZA HUB tile handler game+0xDBE2D0 (a mod's page takes the
+ * tile), and the free-roam stateflow's States::WaitForPause update, the vtable slot
+ * game+0x2D2F6F8 +0x70 (open_map, fast_travel and close_menus, every session the map button's code
+ * matches). */
 
 #endif /* FH2GAME_H */

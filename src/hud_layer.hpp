@@ -17,6 +17,7 @@ void hud_layer_prepare(const FH2ModApi* api);    // load_mods, after every fh2mo
 int hud_layer_on_screen();                       // the pad layer: 1 or 0 while the layer follows the HUD page, -1 when it doesn't
 bool hud_layer_wants_page();                     // write_hud_notice, settings_start
 bool hud_layer_splice(std::string& page);        // write_hud_notice: false = the layer is left out (logged)
+bool hud_layer_language_again();                 // settings_game_language: the canvases' XAML again; false = too late
 void hud_layer_page_written(bool ok, const std::string& page);
 void hud_layer_start();                          // the end of settings_start (and its no-game-folder return)
 uint8_t* hud_layer_find(const wchar_t* name);    // d_find_property, for FH2Mod_Hud_ names
@@ -40,6 +41,7 @@ bool settings_sounds_ok();
 bool settings_play_sound(const char* name, uint32_t* code);   // false if not played (code 0: the player isn't ready)
 bool settings_balanced(const std::string& xml, std::string& why);
 std::string settings_read_ui(const char* name);
+uint64_t settings_hold_until(uint32_t ms);       // the game's thread is held at most until then (GetTickCount64), for both holds
 int settings_properties_state();                 // 0 not yet, 1 FindProperty hooked ("ready"), -1 it failed
 
 } // namespace fh2platform

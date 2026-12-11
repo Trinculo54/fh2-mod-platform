@@ -103,7 +103,8 @@ extern "C" {
 #endif
 
 #define FH2_HUD_INTERFACE         "FH2Platform.HudLayer"
-#define FH2_HUD_INTERFACE_VERSION 3   /* 2: post_hud_feed and FH2_HUD_PART_FEED (2.9.0); 3: the canvas (2.9.1) */
+#define FH2_HUD_INTERFACE_VERSION 4   /* 2: post_hud_feed and FH2_HUD_PART_FEED (2.9.0); 3: the canvas (2.9.1);
+                                        4: the canvas's larger limits below, and its pictures (2.9.3) */
 
 /* Limits. Text longer than its limit (given with each field below, in
    UTF-16 characters) is cut by the platform; the HUD also trims text that
@@ -314,21 +315,25 @@ typedef struct FH2HudState {
     const char* countdown_label;               /* under the ring, 48: "TEST RUN" */
 } FH2HudState;
 
-/* The canvas's limits. */
-#define FH2_HUD_CANVAS_NUMBERS  32
-#define FH2_HUD_CANVAS_TEXTS    16
-#define FH2_HUD_CANVAS_SWITCHES 16
-#define FH2_HUD_CANVAS_BINDINGS 64   /* bindings in its XAML: each one costs a little on every change to the page */
+/* The canvas's limits (interface version 4; on version 3, 32 numbers, 16
+   texts of 64 characters, 16 switches and 64 bindings). A full canvas isn't
+   free: each number that changes costs about 0.05 ms in its frame, so all 512
+   changing in one frame is about 25 ms, more than a 60 fps frame. Keep the
+   numbers that change together to a few dozen. */
+#define FH2_HUD_CANVAS_NUMBERS  512
+#define FH2_HUD_CANVAS_TEXTS    96
+#define FH2_HUD_CANVAS_SWITCHES 32   /* bit k of set_hud_canvas_switches is B<k> */
+#define FH2_HUD_CANVAS_BINDINGS 1024 /* bindings in its XAML: each one costs a little on every change to the page */
 
 /* Your canvas (add_hud_canvas, version 3). The XAML is the content of a Grid
    that covers the HUD page, 1920 x 1080 (the game scales it to the screen):
    one or more elements, in the game's own XAML dialect. docs/hud-layer-
    preview.md has what is known to work and a worked example. In it:
-     {Binding N0} ... {Binding N31}   your numbers, where a number goes: a
+     {Binding N0} ... {Binding N511}   your numbers, where a number goes: a
          TranslateTransform's X or Y, a RotateTransform's Angle, a
          ScaleTransform's ScaleX or ScaleY, an ed:Arc's EndAngle, an Opacity;
-     {Binding T0} ... {Binding T15}   your texts, as a Text;
-     {Binding B0} ... {Binding B15}   your switches: as a DataTrigger's Binding
+     {Binding T0} ... {Binding T95}   your texts, as a Text;
+     {Binding B0} ... {Binding B31}   your switches: as a DataTrigger's Binding
          with Value="True" or "False", or as a Visibility with
          ", Converter={StaticResource A_FZBooleanToVisibilityConverter}"
          (or ..._Inverse) after the name.
@@ -346,7 +351,18 @@ typedef struct FH2HudCanvas {
     uint32_t numbers;            /* how many numbers it binds, N0 on: 0 to FH2_HUD_CANVAS_NUMBERS */
     uint32_t texts;              /* T0 on: 0 to FH2_HUD_CANVAS_TEXTS */
     uint32_t switches;           /* B0 on: 0 to FH2_HUD_CANVAS_SWITCHES */
+    /* ---- from platform 2.9.3 (a struct up to `switches`, FH2_HUD_CANVAS_SIZE_V1, is still taken) ---- */
+    /* The HUD page is written before the game has picked its text language, in the language mods' text starts in
+       (the game's last time). When the game then picks another (the player changed it), the platform asks for your
+       XAML again, before the game builds its HUD page, and writes the page anew: make it as you made `xaml`, with
+       tr() (which gives the game's language by then), the same numbers, texts and switches. Called once at most, on a
+       thread of the platform's; the text is copied, and checked as `xaml` was. NULL, or a NULL or "" answer, keeps
+       `xaml`. Too late (the game built its HUD page first), the log says so and the page follows from the next
+       launch. */
+    const char* (*xaml_again)(void* user);
+    void* user;                  /* given to xaml_again */
 } FH2HudCanvas;
+#define FH2_HUD_CANVAS_SIZE_V1 (offsetof(FH2HudCanvas, xaml_again))
 
 /* A feed line (post_hud_feed, version 2). */
 typedef struct FH2HudFeedLine {
@@ -487,7 +503,7 @@ typedef struct FH2HudInterface {
        a count over the canvas's own. */
     int (*set_hud_canvas_numbers)(FH2Mod* mod, const float* numbers, uint32_t count);
 
-    /* One text of the canvas, T<which> (UTF-8, 64 characters). As every text
+    /* One text of the canvas, T<which> (UTF-8, 256 characters). As every text
        of the layer, it changes on screen at most 10 times a second. Any
        thread. Returns 1, or 0 for no canvas or no such text. */
     int (*set_hud_canvas_text)(FH2Mod* mod, uint32_t which, const char* text);

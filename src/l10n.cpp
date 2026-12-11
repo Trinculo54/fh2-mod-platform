@@ -987,6 +987,7 @@ void l10n_start() {
                     plog("Language: the game's text is in " + now + ", not " + language_name(g_start_tag) + " as last time; mods' text " +
                          follows + test);
                 if (tag != g_last) write_state(tag);
+                settings_game_language();   // the HUD page, written before, in it
                 return;
             }
             if (launched_game() == Launched::other) {   // Azimuth 1.0.1 started another Forza game: it never gets one

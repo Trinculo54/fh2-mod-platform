@@ -387,6 +387,10 @@ HMODULE find_extra_options(bool* unsure) {
 }
 
 std::atomic<bool> g_code_ready{false};
+// The platform's early hooks (set_early_hooks): run on the thread that finds the code ready, before any wait_for_code
+// returns, so they go in before the mods' hooks queue up. Their hooks pass the code-ready check on that thread only.
+std::atomic<void (*)(void*)> g_early_fn{nullptr};
+thread_local bool t_early = false;
 
 FILETIME process_start() {
     FILETIME c{}, e{}, k{}, u{};
@@ -439,7 +443,7 @@ std::string extra_options_state() {
     return "";
 }
 
-bool code_ready() { return g_code_ready.load(std::memory_order_acquire); }
+bool code_ready() { return t_early || g_code_ready.load(std::memory_order_acquire); }
 
 // Extra Options' winmm.dll is next to azimuth.exe, but the winmm.dll loaded isn't it: Wine and
 // Proton use their own unless WINEDLLOVERRIDES="winmm=n,b" says otherwise. (Windows always takes
@@ -504,6 +508,11 @@ void watch_for_code() {
         }
         wait_for_executable_code();
         plog("hooks: game code is ready (" + why + ")");
+        if (auto* early = g_early_fn.load()) {
+            t_early = true;
+            early(find_game());
+            t_early = false;
+        }
         g_code_ready.store(true, std::memory_order_release);
     }).detach();
 }
@@ -1785,6 +1794,8 @@ void* api_wait_for_code(uint32_t timeout_ms) {
 }
 
 } // namespace
+
+void set_early_hooks(void (*fn)(void* game)) { g_early_fn.store(fn); }
 
 bool hooks_locked(const std::function<bool()>& f) {
     std::scoped_lock lk{g_mu};

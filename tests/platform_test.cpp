@@ -482,7 +482,7 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("---- platform.log\n%s----\n", log.c_str());
 
     if (phase == L"full") {
-        CHECK(has(log, "FH2 Mod Platform 2.9.2 (API 11)"));
+        CHECK(has(log, "FH2 Mod Platform 2.9.3 (API 12)"));
         CHECK(has(log, "media overrides: Extra Options isn't loaded, so the platform mounts mediaoverride"));
         // decided once, at start, and said so; the files, text and database below are where it said
         CHECK(has(log, own_layer() ? "media overrides: this Azimuth folder has data\\titles\\1A96545B (where Azimuth keeps the game's T:\\ "
@@ -750,6 +750,13 @@ int wmain(int argc, wchar_t** argv) {
               has(log, "[TestMod] add_page_text: no function to ask for the text") &&
               has(log, "[TestMod] add_page_text: Shared_Text is AaaMod's; not added"));
         CHECK(has(log, "[TestMod] page texts: added 11, the wrong ones 0"));
+        // API 12, offline: close_menus refused outside on_button, the icon on the tile's page only, and no map or fast
+        // travel without the game's code
+        CHECK(has(log, "[TestMod] api 12: close_menus 0, set_page_tile_icon 1, the wrong ones 0, fast_travel 0, open_map 0"));
+        CHECK(has(log, "[TestMod] close_menus: only from a page's on_button or its message box's on_choose") &&
+              has(log, "[TestMod] set_page_tile_icon: Tools isn't on a tile") && has(log, "[TestMod] set_page_tile_icon: not a texture path: <bad>.png") &&
+              has(log, "[TestMod] open_map: the map button's code couldn't be hooked this session") &&
+              has(log, "[TestMod] fast_travel: the game's fast travel couldn't be set up this session"));
         CHECK(has(log, "[TestMod] show_page_hint: Tools has no hint 9 (it has 3; set them with set_page_hints)") &&
               has(log, "[TestMod] show_page_hint: 7 isn't a hint kind (FH2_HINT_INFO, _ATTENTION or _FAULT)"));
         // the tip TestMod marked seen is in platform-seen.txt, by its DLL's name (written on the store's own thread)
@@ -828,7 +835,7 @@ int wmain(int argc, wchar_t** argv) {
             CHECK(id.size() >= 17 && id[8] == '-' && id[15] == '-' && id.substr(16) == std::to_string(GetCurrentProcessId()));
             CHECK(has(log, ("session " + id + ": started ").c_str()));
             const std::string copy = slurp(fs::path(L"fh2-mods\\platform-logs") / ("platform-" + id + ".log"));
-            CHECK(has(copy, "FH2 Mod Platform 2.9.2 (API 11)") && has(copy, "[TestMod] session id "));
+            CHECK(has(copy, "FH2 Mod Platform 2.9.3 (API 12)") && has(copy, "[TestMod] session id "));
             CHECK(slurp(fs::path(L"TestModData\\logs") / (id + ".log")) == "test mod's own log\n");
             CHECK(has(log, ("[TestMod] session log: TestModData\\logs\\" + id + ".log (the newest 3 kept)").c_str()));
             CHECK(has(log, "[TestMod] bad log folder refused") &&
@@ -848,7 +855,7 @@ int wmain(int argc, wchar_t** argv) {
                       !has(log, "[TestMod] save snapshot asked for"));
             }
             CHECK(has(status, ("\"session\": \"" + id + "\"").c_str()) && has(status, "\"state\": \"running\"") &&
-                  has(status, "\"platform\": \"2.9.2\"") && has(status, "\"TestMod\": \"1.0.0\""));
+                  has(status, "\"platform\": \"2.9.3\"") && has(status, "\"TestMod\": \"1.0.0\""));
         }
         // The game's menus were given: the pages are written. (Not with the game mapped: this
         // test's copy of it doesn't pass the menus' code checks, so the platform takes them out; see map_game.)
@@ -948,7 +955,7 @@ int wmain(int argc, wchar_t** argv) {
             CHECK(has(installed, "set later."));
             // the platform's own lines as whole sentences, one for each state (platform 2.9.0)
             CHECK(has(installed, "Heading=\"Version 0.5.0 (doesn't check for updates)\""));
-            CHECK(has(installed, "It isn't working: It needs FH2 Mod Platform 9.9.9 or newer; this is 2.9.2. Reinstall it to get the "
+            CHECK(has(installed, "It isn't working: It needs FH2 Mod Platform 9.9.9 or newer; this is 2.9.3. Reinstall it to get the "
                                  "platform it came with. fh2-mods\\platform.log has more."));
             // "One home" (platform 2.9.0): YOUR MODS, "MODS / YOUR MODS", a row per mod ending in ">" with what A shows
             CHECK(has(installed, "Tag=\"MODS\" Content=\"YOUR MODS\""));
@@ -1001,7 +1008,7 @@ int wmain(int argc, wchar_t** argv) {
             // view, with one row while nothing has shown); no UI templates page without Developer=1. AaaMod's page has the
             // platform's Pop-ups row; TestMod has a row of its own (FH2_UI_USES_OWN_SWITCH), so it has none.
             {
-                CHECK(has(installed, "local:BindingProxy.A=\"FH2 Mod Platform\" local:BindingProxy.C=\"2.9.2  &gt;\""));
+                CHECK(has(installed, "local:BindingProxy.A=\"FH2 Mod Platform\" local:BindingProxy.C=\"2.9.3  &gt;\""));
                 CHECK(has(installed, "Heading=\"FH2 Mod Platform\" Description=\"Pop-ups and tips from every mod, and the last ones shown. Press A to open it.\""));
                 CHECK(has(installed, "Tag=\"MODS\" Content=\"FH2 MOD PLATFORM\"") && has(installed, "Content=\"RECENT POP-UPS\""));
                 const std::size_t heading = installed.find("Heading=\"Pop-ups and tips\""), choice = installed.find("Heading=\"Mod pop-ups\"");
@@ -1081,7 +1088,7 @@ int wmain(int argc, wchar_t** argv) {
         if (fs::exists(L"FH2\\Mount\\media\\UI.zip")) {
             CHECK(has(log, "[HUD layer] check: 40 resource keys used, all in UI.zip's application dictionaries (43 dictionaries, 1096 keys)"));
             CHECK(has(log, "[HUD layer] page: wrote A_Hud.xaml with the layer (BAR, CHIPS, TIP, PANEL, COUNTDOWN): 316 properties, 588 bindings (at "
-                           "most 640), 290 DataTriggers, ") &&
+                           "most 4096), 290 DataTriggers, ") &&
                   has(log, " bytes; a copy is in fh2-mods\\platform-hudlayer-A_Hud.xaml"));
             const std::string copy = slurp("fh2-mods\\platform-hudlayer-A_Hud.xaml");
             CHECK(has(copy, "<!-- FH2 Mod Platform: HUD layer -->") && has(copy, "FH2HL_Root"));

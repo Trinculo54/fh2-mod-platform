@@ -1063,6 +1063,8 @@ char bound_kind(const XTag& t, std::string_view name, std::string_view value, st
         return 0;
     }
     if (name == "Text") return 's';
+    // (2.9.3) a picture: a local:FZMaterial's ImageSource bound to a text holding a texture path
+    if (name == "ImageSource" && t.name == "local:FZMaterial") return 's';
     if (name == "ScaleX" || name == "ScaleY" || name == "X" || name == "Y" || name == "EndAngle" || name == "Angle" || name == "Opacity")
         return 'f';
     why = "it's bound through " + std::string(name) + ", which the check doesn't know";
@@ -1182,8 +1184,15 @@ bool canvas_block(const HudCanvas& c, const std::map<std::string, KeyDef>& known
         each_attr(t.text, [&](std::string_view an, std::string_view av) {
             if (!bad.empty()) return;
             const std::string a(an), v(av);
+            // (2.9.3) pictures: a local:FZMaterial's ImageSource, bound to a text (a texture path the mod sets) or one
+            // of the game's texture folders' paths written out (/ForzaUI;component/Textures/...png)
+            const bool picture = an == "ImageSource" && t.name == "local:FZMaterial" &&
+                                 (av.rfind("{Binding T", 0) == 0 ||
+                                  (av.rfind("/ForzaUI;component/Textures/", 0) == 0 && ends_with(av, ".png") &&
+                                   av.find_first_of("{}\"<>&") == std::string_view::npos && av.size() < 200));
             for (const char* no : kNoAttr)
-                if (an == no) bad = a + " on a <" + name + ">: a canvas can't have names, keys or pictures of its own";
+                if (an == no && !picture) bad = a + " on a <" + name + ">: a canvas can't have names, keys or pictures of its own (a "
+                                                    "local:FZMaterial's ImageSource can be a texture path or {Binding T<i>})";
             if (an.rfind("xmlns", 0) == 0) bad = a + " on a <" + name + ">: a canvas can't declare a namespace";
             if (av.find("FH2Mod_") != std::string_view::npos) bad = a + "=\"" + v + "\" names a platform property: bind N<i>, T<i> or B<i>";
             if (!bad.empty() || av.find('{') == std::string_view::npos) return;
