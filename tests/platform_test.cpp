@@ -754,7 +754,7 @@ int wmain(int argc, wchar_t** argv) {
         // travel without the game's code
         CHECK(has(log, "[TestMod] api 12: close_menus 0, set_page_tile_icon 1, the wrong ones 0, fast_travel 0, open_map 0"));
         CHECK(has(log, "[TestMod] close_menus: only from a page's on_button or its message box's on_choose") &&
-              has(log, "[TestMod] set_page_tile_icon: Tools isn't on a tile") && has(log, "[TestMod] set_page_tile_icon: not a texture path: <bad>.png") &&
+              has(log, "[TestMod] set_page_tile_icon: Tools isn't on a tile") && has(log, "[TestMod] set_page_tile_icon: not a texture path (/ForzaUI;component/Textures/...png): <bad>.png") &&
               has(log, "[TestMod] open_map: the map button's code couldn't be hooked this session") &&
               has(log, "[TestMod] fast_travel: the game's fast travel couldn't be set up this session"));
         CHECK(has(log, "[TestMod] show_page_hint: Tools has no hint 9 (it has 3; set them with set_page_hints)") &&
