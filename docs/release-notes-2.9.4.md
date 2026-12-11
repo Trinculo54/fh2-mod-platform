@@ -13,6 +13,10 @@ A car pack release on top of 2.9.3, and it has everything in [2.9.3](release-not
 - **Makers the game hasn't got.** A car of a maker FH2 has none of (a Chevron, a Brabham) is listed under its own make in the Autoshow and MY CARS, with its name and badge, where before it sat under the make of the car it was copied from.
 - **Garage pictures that show the whole car.** The pictures of a car in MY CARS are rendered by the game with one usual camera, placed for a car about 4.5 m long, so a pack's truck or bus showed only its cab and a wheel. A pack can now give each of its cars its own two cameras, and the platform adds them to the game's list once the cars have their Ids, from the first start.
 
+### Fixed
+
+- **Pack cars with another car's wheels, weight or engine on Extra Options.** Some Extra Options mods of shared records write a car's body, parts and physics rows for cars their other mods add, without adding those cars: ZS's FH4 Common Data mods write rows for about 375 car numbers from 3000 up. The platform only kept pack cars off the numbers such mods add cars under, so a pack car could get one of the others, and Extra Options then replaced its rows with that mod's (they replace rows already there). A converted Panda showed another car's wide track, and a Furai lost its engine sound. The platform now keeps new pack cars off every car number an Extra Options mod writes rows for, and gives a pack car already on one a new number, after copying your saves. The MODS tab says so for that car, and a copy of it you bought before isn't in the garage any more: buy it again.
+
 ### What to do
 
 Install as always: extract the zip into your Azimuth folder, with Azimuth closed. Every mod's zip ships the platform it was built with, so if you use several mods, extract the one with the newest platform last.
@@ -26,7 +30,8 @@ The new things only show with packs made for them: Modded has every pack's cars,
 - "database: car packs' cars are in the Modded category too (bucket 41), and in their game's: Forza Horizon 6, Forza Motorsport" (a car without a category of its own is named as left out);
 - "database: wheel spacers for 2 car(s), as parts under Tires & Rims (1 at the front, 2 at the rear)", and "[Wheel spacers] on: ..." once the game's code is hooked;
 - "database: 2 upgrade name(s) and description(s) given as text get Upgrades.str keys ...", and the same for upgrade categories and makers;
-- "car packs: wrote ... with garage cameras for 8 pack car(s)".
+- "car packs: wrote ... with garage cameras for 8 pack car(s)";
+- "car packs: Extra Options' mod ... writes rows of 375 car(s) it doesn't add, such as Data_CarBody 3000000 ..." for each such mod, and for a moved car "... was car 3000, but Extra Options has ..., so it's car 3008 from now on".
 
 Each one that needs the game's code checks it first. If a place isn't as the platform expects, the log says which, that one thing is off, and everything else works as before.
 

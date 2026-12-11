@@ -563,23 +563,6 @@ std::size_t json_value(const std::string& t, const std::string& key, std::size_t
     return std::string::npos;
 }
 
-// One past the closing bracket of the JSON object or array that starts at `open` (strings skipped), or the text's end.
-std::size_t json_end(const std::string& t, std::size_t open) {
-    int depth = 0;
-    for (std::size_t i = open; i < t.size(); ++i) {
-        const char c = t[i];
-        if (c == '"') {
-            for (++i; i < t.size() && t[i] != '"'; ++i)
-                if (t[i] == '\\') ++i;
-        } else if (c == '{' || c == '[') {
-            ++depth;
-        } else if ((c == '}' || c == ']') && --depth == 0) {
-            return i + 1;
-        }
-    }
-    return t.size();
-}
-
 int packs_in_fh2_cars() {
     std::error_code ec;
     int n = 0;
@@ -683,12 +666,18 @@ const EoDecision& eo_decision() {
 bool eo_packs() { return eo_decision().on; }
 
 // Extra Options runs its mods' database.json on the database the game has opened, which with the packs is theirs: a
-// row it inserts with a pack car's Id would be refused, moved or shared, as that mod's policy says. So the cars its
-// turned-on mods insert in the packs' range are read from the text here: Data_Car's "insert" rows' "Id".
+// row it inserts with a key a pack car's rows have would be refused, moved or shared, as that mod's policy says. So
+// the car Ids its turned-on mods' rows are keyed by in the packs' range are read from the text here
+// (car_ids::read_eo_database): the cars its Data_Car rows add, and the cars whose rows it writes without adding the
+// car (a mod of shared records can write a car's body, parts and physics, for cars of its other mods).
 // shortcut: reads Extra Options' format 2 (tables by name); a format 1 file reserves nothing, as before this was added.
 std::map<int64_t, car_ids::Reserved> eo_mod_car_ids() {
     constexpr auto npos = std::string::npos;
     std::map<int64_t, car_ids::Reserved> out;
+    const auto reserve = [&](int64_t id, const std::string& what, bool shared) {
+        auto [at, fresh] = out.emplace(id, car_ids::Reserved{what, shared});
+        if (!fresh && shared && !at->second.shared) at->second = {what, true};   // the one that shares rows says why
+    };
     for (const EoMod& m : eo_mods(true)) {
         // Its database: the one mod.json names (null for none), else database.json.
         fs::path file = m.root / L"database.json";
@@ -697,27 +686,29 @@ std::map<int64_t, car_ids::Reserved> eo_mod_car_ids() {
                 if (manifest[v] != '"') continue;
                 file = m.root / widen(manifest.substr(v + 1, manifest.find('"', v + 1) - v - 1));
             }
-        const std::string t     = read_all(file);
-        const std::size_t tables = json_value(t, "tables", 0, t.size());
-        if (tables == npos || t[tables] != '{') continue;
-        const std::size_t table = json_value(t, "Data_Car", tables, json_end(t, tables));
-        if (table == npos || t[table] != '{') continue;
-        const std::size_t rows = json_value(t, "insert", table, json_end(t, table));
-        if (rows == npos || t[rows] != '[') continue;
-        const std::size_t end    = json_end(t, rows);
-        const std::size_t policy = json_value(t, "id_conflicts", 0, t.size());
-        const bool shared        = policy != npos && t.compare(policy, 11, "\"last_wins\"") == 0;
+        const car_ids::EoDatabase d = car_ids::read_eo_database(read_all(file));
+        if (!d.read) continue;
+        const std::string sharing = d.last_wins ? ", sharing rows by Id (id_conflicts last_wins)" : "";
         std::string list;
-        for (std::size_t v = json_value(t, "Id", rows, end); v != npos; v = json_value(t, "Id", v, end)) {
-            const long long id = std::strtoll(t.c_str() + v, nullptr, 10);
-            if (id < car_ids::kFirstPackCar || id >= car_ids::kFirstHandMade) continue;
-            auto [at, fresh] = out.emplace(id, car_ids::Reserved{"Data_Car " + std::to_string(id) + " in its mod " + m.name, shared});
-            if (!fresh) at->second.shared = at->second.shared || shared;
+        for (const int64_t id : d.cars) {
+            reserve(id, "Data_Car " + std::to_string(id) + " in its mod " + m.name, d.last_wins);
             list += (list.empty() ? "" : ", ") + std::to_string(id);
         }
         if (!list.empty())
-            plog("car packs: Extra Options' mod " + m.name + " adds car(s) with Id " + list + (shared ? ", sharing rows by Id (id_conflicts last_wins)" : "") +
-                 "; no new pack car is given one of those");
+            plog("car packs: Extra Options' mod " + m.name + " adds car(s) with Id " + list + sharing + "; no new pack car is given one of those");
+        if (d.rows.empty()) continue;
+        for (const auto& [id, row] : d.rows) reserve(id, row + " in its mod " + m.name, d.last_wins);
+        // The Ids as runs: "3000-3007, 3009".
+        std::string runs;
+        for (auto i = d.rows.begin(); i != d.rows.end();) {
+            auto j = i;
+            while (std::next(j) != d.rows.end() && std::next(j)->first == j->first + 1) ++j;
+            runs += (runs.empty() ? "" : ", ") + std::to_string(i->first) + (j != i ? "-" + std::to_string(j->first) : "");
+            i = std::next(j);
+        }
+        plog("car packs: Extra Options' mod " + m.name + " writes rows of " + std::to_string(d.rows.size()) +
+             " car(s) it doesn't add, such as " + d.rows.begin()->second + sharing + ": " + runs +
+             "; no new pack car is given one of those Ids" + (d.last_wins ? ", and a pack car that has one is given another" : ""));
     }
     return out;
 }

@@ -616,9 +616,11 @@ void note_sql_warning(const Sql& s, const std::string& why) {
 // and a new car gets the Id its pack.ini asks for (id=) when that one is free, else the lowest Id from
 // 3000 up (above the game's and FM5's) that is and that no other new car asks for; below 9000 (for
 // cars a mod adds by an Id of its own) either way. Free: its rows are, in the database being built
-// on, in what the mods' SQL adds, and in the Ids packs write themselves (car_ids.cpp). A pack is left out, saying
-// why, when that database already has one of its cars, another pack adds it too, or its recorded Id's
-// rows are another source's now.
+// on, in what the mods' SQL adds, in the Ids packs write themselves, and in what Extra Options' mods write (car_ids.cpp).
+// A pack is left out, saying why, when that database already has one of its cars, another pack adds it too, or its
+// recorded Id's rows are another source's now. The one exception to keeping an Id: an Extra Options mod that shares
+// rows by Id writes that car's rows, so the car is given a new Id and its line in the record changed, after the saves
+// are copied.
 //
 // The record is rewritten whole, in one step, each line with its line end (a hand edit that left the last line without
 // one no longer has the next car's line joined to it), with a copy next to this folder's database, which a clean
@@ -750,6 +752,7 @@ std::vector<Sql> with_car_ids(const Files& f, const fs::path& base, const std::s
     if (keep_last) return {};
     std::vector<Sql> out;
     std::vector<std::pair<std::string, int64_t>> in_game;   // every pack car with an Id this session
+    std::string moved;                                      // cars moved off their recorded Id: "<car> (car <old>)"
     for (std::size_t i = 0; i < given.size(); ++i) {
         const Sql& s = given[i];
         const car_ids::Outcome& o = plan[i];
@@ -769,9 +772,17 @@ std::vector<Sql> with_car_ids(const Files& f, const fs::path& base, const std::s
             continue;
         }
         for (const auto& [car, id] : o.given) {
-            rec.lines.push_back(car + "\t" + std::to_string(id));
+            // A car moved off its recorded Id has its line changed: the first line for a car is the one read.
+            const auto line = std::find_if(rec.lines.begin(), rec.lines.end(), [&](const std::string& l) {
+                std::string c;
+                int64_t n = 0;
+                return record_line(l, c, n) && lower_ascii(c) == lower_ascii(car);
+            });
+            if (line != rec.lines.end()) *line = car + "\t" + std::to_string(id);
+            else rec.lines.push_back(car + "\t" + std::to_string(id));
             log_line(s.name, "database: " + car + " is car " + std::to_string(id) + " from now on");
         }
+        for (const auto& [car, was] : o.moved) moved += (moved.empty() ? "" : ", ") + car + " (car " + std::to_string(was) + ")";
         const auto& cars = o.ids;
         place_car_ids(*s.pack, cars);
         in_game.insert(in_game.end(), cars.begin(), cars.end());
@@ -787,6 +798,9 @@ std::vector<Sql> with_car_ids(const Files& f, const fs::path& base, const std::s
         }
         out.push_back({s.name, &text, s.pack});
     }
+    // A save may have a moved car by its old Id, which isn't that car any more: the saves are copied before the game
+    // reads them, as when a recorded car goes missing (check_recorded_cars).
+    if (!moved.empty()) platform_save_snapshot("car pack cars moved to new Ids: " + moved);
     write_garage_cameras(in_game);
     std::string text;
     for (const auto& l : rec.lines) text += l + "\r\n";

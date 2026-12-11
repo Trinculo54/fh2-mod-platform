@@ -481,7 +481,7 @@ void as_before() {
     }
     {
         // Ids that Extra Options' own mods add later (reserved): no new car gets one; a recorded one stays, unless
-        // that mod shares rows by Id.
+        // that mod shares rows by Id: then the car moves to a new Id.
         const std::vector<Src> s = {pack("a", "PACK_A"), asking("b", "PACK_B", "3001")};
         std::vector<Source> v;
         for (const auto& x : s) v.push_back({x.name, &x.sql, &x.cars, x.wanted.empty() ? nullptr : &x.wanted});
@@ -493,8 +493,13 @@ void as_before() {
               "and the one that asked for it is told why: " + warnings(o[1]));
         o = plan(db, kShown, v, {{"pack_a", 3000}, {"pack_b", 3001}}, eo);
         check(o[0].ids == Ids{{"PACK_A", 3000}} && o[0].problem.empty() && o[0].notes.size() == 1, "a recorded Id stays when the mod doesn't share rows");
-        check(english(o[1].problem) == "PACK_B's Id, 3001, is taken now: Extra Options has Data_Car 3001 in its mod M.",
-              "and its pack is left out when it does: " + english(o[1].problem));
+        check(o[1].problem.empty() && o[1].ids == Ids{{"PACK_B", 3002}} && o[1].given == o[1].ids &&
+                  o[1].moved == Ids{{"PACK_B", 3001}},
+              "and is moved when the mod shares rows by Id: " + english(o[1].problem));
+        check(has(warnings(o[1]), "PACK_B was car 3001, but Extra Options has Data_Car 3001 in its mod M, which would replace that "
+                                  "car's rows, so it's car 3002 from now on. A PACK_B bought before is no longer in the garage"),
+              "and is told so: " + warnings(o[1]));
+        check(o[0].moved.empty(), "the one that stays isn't moved");
         sqlite3_close(db);
     }
     {
@@ -513,6 +518,54 @@ void as_before() {
         check(o[0].ids == Ids{{"PACK_A", 3000}}, "and the pack's car still gets 3000");
         sqlite3_close(db);
     }
+}
+
+// Extra Options' mods' database.json: the cars they add and the other cars whose rows they write.
+void eo_databases() {
+    std::printf("\n---- read_eo_database\n");
+    const std::string json =
+        "\xEF\xBB\xBF{\"format_version\": 2, \"target\": {\"database\": \"media/stripped/gamedbRC.slt\"},\n"
+        " \"policy\": {\"update_conflicts\": \"last_wins\", \"id_conflicts\": \"last_wins\"},\n"
+        " \"requires\": {\"records\": {\"Data_CarBody\": [{\"Id\": 3010000}]}},\n"
+        " \"tables\": {\n"
+        "  \"Data_Car\": {\"key\": [\"Id\"], \"insert\": [{\"Id\": 3005, \"MediaName\": \"ZS_A\\\"}{\"}, {\"Id\": 9001}]},\n"
+        "  \"Data_CarBody\": {\"key\": [\"Id\"], \"insert\": [{\"Width\": 1.9, \"Id\": 3000000}, {\"Id\": 3005000},\n"
+        "                    {\"Id\": 2147000}, {\"Id\": 9000000}, {\"Id\": \"3008000\"}]},\n"
+        "  \"List_UpgradeCarBodyWeight\": {\"key\": [\"Id\"], \"insert\": [{\"Id\": 3001002, \"CarBodyId\": 3002000}]},\n"
+        "  \"CameraOverrides\": {\"key\": [\"CarId\"], \"insert\": [{\"carid\": 3004}]},\n"
+        "  \"CarPartPositions\": {\"key\": [], \"insert\": [{\"Id\": 3006, \"Ordinal\": 3006}]},\n"
+        "  \"Combo_Colors\": {\"key\": [\"ID\"], \"insert\": [{\"ID\": 3007}]},\n"
+        "  \"List_Pairs\": {\"key\": [\"A\", \"B\"], \"insert\": [{\"A\": 3009000, \"B\": 1}]}\n"
+        " }}";
+    const EoDatabase d = read_eo_database(json);
+    check(d.read && d.last_wins, "read, with its policy: last wins");
+    check(d.cars == std::vector<int64_t>{3005}, "the car it adds (not 9001, a hand-made car's)");
+    std::string rows;
+    for (const auto& [id, what] : d.rows) rows += std::to_string(id) + "=" + what + "; ";
+    check(rows == "3000=Data_CarBody 3000000; 3001=List_UpgradeCarBodyWeight 3001002; 3004=CameraOverrides 3004; "
+                  "3008=Data_CarBody 3008000; ",
+          "the other cars whose rows it writes, by each table's key (not its own car 3005, a column that isn't the key, a "
+          "table no pack car has rows in, a key of two columns, or what it requires): " + rows);
+    check(!read_eo_database("{\"tables\": 3}").read && !read_eo_database("not json").read, "no tables: nothing read");
+    check(!read_eo_database("{\"policy\": {\"id_conflicts\": \"skip\"}, \"tables\": {}}").last_wins, "another policy");
+
+    // A car whose rows a mod that shares rows writes, without adding the car (shared records): new cars skip it,
+    // and a car recorded with it moves.
+    const std::vector<Src> s = {pack("a", "PACK_A"), pack("b", "PACK_B")};
+    std::vector<Source> v;
+    for (const auto& x : s) v.push_back({x.name, &x.sql, &x.cars, nullptr});
+    const std::map<int64_t, Reserved> eo = {{3000, {"Data_CarBody 3000000 in its mod Common", true}},
+                                            {3002, {"Data_CarBody 3002000 in its mod Other", false}}};
+    sqlite3* db = game();
+    auto o = plan(db, kShown, v, {}, eo);
+    check(o[0].ids == Ids{{"PACK_A", 3001}} && o[1].ids == Ids{{"PACK_B", 3003}}, "new cars skip both");
+    o = plan(db, kShown, v, {{"pack_a", 3000}, {"pack_b", 3002}}, eo);
+    check(o[0].ids == Ids{{"PACK_A", 3001}} && o[0].moved == Ids{{"PACK_A", 3000}} && o[0].given == o[0].ids,
+          "a recorded car on a shared one moves to the first free Id");
+    check(has(warnings(o[0]), "PACK_A was car 3000, but Extra Options has Data_CarBody 3000000 in its mod Common"), "said: " + warnings(o[0]));
+    check(o[1].ids == Ids{{"PACK_B", 3002}} && o[1].moved.empty() && o[1].given.empty(), "one on a mod's that doesn't share rows stays");
+    check(all(build(db, s, o)) && q(db, "SELECT MediaName FROM Data_Car WHERE Id = 3001") == "PACK_A", "and both build");
+    sqlite3_close(db);
 }
 
 void statements() {
@@ -537,6 +590,7 @@ int main() {
     literal_packs();
     asked_ids();
     as_before();
+    eo_databases();
     statements();
     std::printf(g_failed ? "\n%d FAILED\n" : "\nALL PASSED\n", g_failed);
     return g_failed;
