@@ -18,6 +18,7 @@
 // in memory as it plays; a mismatch, or a crash in the game's code, turns play_ui_sound off with a log line.
 #include "ui_sounds.hpp"
 
+#include "game.hpp"
 #include "platform.hpp"
 #include "popups.hpp"
 #include "ui_rules.hpp"
@@ -109,8 +110,11 @@ std::size_t parse_hex(const char* s, uint8_t* out, std::size_t cap) {
     return n;
 }
 
-bool disk_has(uintptr_t base, uintptr_t rva, const void* want, std::size_t n, const char* what) {
-    if (disk_bytes_equal(reinterpret_cast<const void*>(base + rva), want, n)) return true;
+// Code (`data` false: FH2's bytes, or in Fast & Furious the same instructions) or data (byte for byte) at FH2's offset
+// `rva`, in the running game.
+bool disk_has(uintptr_t base, uintptr_t rva, const void* want, std::size_t n, const char* what, bool data = false) {
+    const void* at = reinterpret_cast<const void*>(game_at(base, rva));
+    if (data ? disk_data_equal(at, want, n) : disk_bytes_equal(at, want, n)) return true;
     char b[160];
     std::snprintf(b, sizeof b, "code: game+0x%llX (%s) doesn't match the exe on disk; play_ui_sound plays nothing this session",
                   static_cast<unsigned long long>(rva), what);
@@ -122,7 +126,11 @@ bool disk_bytes(uintptr_t base, uintptr_t rva, const char* hex, const char* what
     const std::size_t n = parse_hex(hex, want, sizeof want);
     return disk_has(base, rva, want, n, what);
 }
-bool disk_qword(uintptr_t base, uintptr_t rva, uint64_t value, const char* what) { return disk_has(base, rva, &value, 8, what); }
+// A pointer FH2 has as `value` (0x140000000 + its offset): the running game's own.
+bool disk_qword(uintptr_t base, uintptr_t rva, uint64_t value, const char* what) {
+    value = game_pointer(value);
+    return value && disk_has(base, rva, &value, 8, what, true);
+}
 
 // Whether the game's sound code is as expected: checked once, the first time it's needed, once the game is there.
 bool code_ok() {
@@ -146,7 +154,7 @@ bool code_ok() {
     for (uint32_t s = FH2_SOUND_SELECT; ok && s <= FH2_SOUND_SHUTTER; ++s) {
         const UiSoundInfo& i = kUiSounds[s];
         if (!i.slot) continue;
-        ok = disk_qword(b, i.slot, kImageBase + i.text_rva, i.name) && disk_has(b, i.text_rva, i.text, std::strlen(i.text) + 1, i.name);
+        ok = disk_qword(b, i.slot, kImageBase + i.text_rva, i.name) && disk_has(b, i.text_rva, i.text, std::strlen(i.text) + 1, i.name, true);
     }
     g_code = ok ? 1 : -1;
     if (ok) log_line(kWho, "code: the game's sound player and the eleven sounds' names are as expected");
@@ -162,14 +170,15 @@ Played play(uint32_t sound, uint32_t* code) {
     *code = 0;
     if (!code_ok()) return Played::code;
     const uintptr_t b = g_base.load();
-    const uintptr_t player = rdp(b + RVA_SOUND_PLAYER);
+    const uintptr_t player = rdp(game_at(b, RVA_SOUND_PLAYER));
     if (!player) return Played::not_up;
-    if (rdp(player) != b + RVA_SOUND_PLAYER_VT) return Played::shape;
+    if (rdp(player) != game_at(b, RVA_SOUND_PLAYER_VT)) return Played::shape;
     const UiSoundInfo& i = kUiSounds[sound];
     if (i.slot) {
         char got[96]        = {};
         const std::size_t n = std::strlen(i.text) + 1;
-        if (rdp(b + i.slot) != b + i.text_rva || !safe_copy(got, reinterpret_cast<const void*>(b + i.text_rva), n) || std::memcmp(got, i.text, n) != 0)
+        const uintptr_t text = game_at(b, i.text_rva);
+        if (!text || rdp(game_at(b, i.slot)) != text || !safe_copy(got, reinterpret_cast<const void*>(text), n) || std::memcmp(got, i.text, n) != 0)
             return Played::shape;
     }
     if (settings_play_sound_unchecked(b, i.text, code)) return Played::yes;
@@ -233,7 +242,7 @@ void want_tick() {
             log_line(kWho, "the game's tick isn't as expected, so sounds from outside a mod's callbacks don't play this session");
             return;
         }
-        FH2Hook* h = api->hook_instruction(&g_owner, "AchievementsModule update (play_ui_sound's tick)", reinterpret_cast<void*>(b + RVA_TICK), &on_tick, nullptr);
+        FH2Hook* h = api->hook_instruction(&g_owner, "AchievementsModule update (play_ui_sound's tick)", reinterpret_cast<void*>(game_at(b, RVA_TICK)), &on_tick, nullptr);
         if (!h || !api->enable_hooks(&g_owner, h)) {
             if (h) api->disable_hooks(&g_owner, h);
             g_tick = -1;
@@ -266,7 +275,7 @@ int ui_sounds_play(FH2Mod* m, uint32_t sound) {
         tell(m, sound, Played::code);
         return 0;
     }
-    if (!rdp(g_base.load() + RVA_SOUND_PLAYER)) {
+    if (!rdp(game_at(g_base.load(), RVA_SOUND_PLAYER))) {
         tell(m, sound, Played::not_up);
         return 0;
     }

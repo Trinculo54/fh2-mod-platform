@@ -20,6 +20,7 @@
 // the game picks its table itself.
 #include "l10n.hpp"
 #include "lang.hpp"
+#include "game.hpp"
 #include "platform.hpp"
 #include "text.hpp"
 
@@ -702,7 +703,7 @@ std::string g_last;         // the game's language last time ("" if never seen)
 std::string g_start_tag;    // the language before the game has one: g_last, or a guess from Windows
 std::wstring g_windows;     // Windows' regional format, for that guess ("pl-PL"; "" if not asked or unknown)
 bool g_test = false;        // the test language
-fs::path state_path() { return azimuth_dir() / L"fh2-mods" / L"platform-language.ini"; }
+fs::path state_path() { return mods_dir() / L"platform-language.ini"; }
 
 void read_state() {
     std::call_once(g_state_once, [] {
@@ -762,7 +763,7 @@ ModText& mod_text(FH2Mod* m, std::vector<std::string>& notes) {
     mt.scanned             = true;
     const std::string name = m->name;
     if (name.empty() || name == "." || name == ".." || name.find_first_of("\\/:*?\"<>|") != std::string::npos) return mt;
-    const fs::path dir = azimuth_dir() / L"fh2-mods" / L"lang" / utf16(name);
+    const fs::path dir = mods_dir() / L"lang" / utf16(name);
     std::error_code ec;
     std::vector<fs::path> paths;
     for (const auto& e : fs::directory_iterator(dir, ec))

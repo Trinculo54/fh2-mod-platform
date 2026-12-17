@@ -11,6 +11,12 @@ the game, and shared hooks into its code. From 2.9.0 it also shows mods'
 text in the game's language, gives them pop-ups, tips and message boxes
 in the game's own look, and loads car packs from the fh2-cars folder.
 
+From 2.10.0 it serves Forza Horizon 2 Presents Fast & Furious too. Its
+mods go in the fh2ff-mods folder and its car packs in fh2ff-cars, next
+to azimuth.exe: when Azimuth starts Fast & Furious, those load instead
+of fh2-mods and fh2-cars. A mod made for FH2 goes in fh2-mods only;
+fh2ff-mods is for mods made (or updated) for Fast & Furious.
+
 Players: you usually don't need this zip. Every mod built on the platform
 ships it in its own zip. On Azimuth 1.0.3, if your mods' zips only have
 d3dcompiler_47.dll (platform 2.7.3 or older), copy DWrite.dll from here
@@ -44,8 +50,9 @@ Mod makers: this zip has
 Docs, the example's source and build setup, and the 2.9.0 release notes:
   https://github.com/Trinculo54/FH2-Mod-Platform
 
-Everything the platform does is logged to fh2-mods\platform.log. If the
-game crashes, a report naming the mod involved goes to fh2-mods\crashes.
+Everything the platform does is logged to fh2-mods\platform.log (in Fast &
+Furious, fh2ff-mods\platform.log). If the game crashes, a report naming
+the mod involved goes to the crashes folder there.
 
 MIT License. The platform includes MinHook (BSD 2-Clause), so ship
 LICENSE-MinHook.txt along with the platform's DLLs. Unofficial fan-made

@@ -23,10 +23,11 @@
 //    HUD modules' prioritiser byte +0xA8, found as the HUD layer finds it. A HUD layer's hold_game_hud sets the same
 //    byte, so while a mod holds the game's HUD hidden, pop-ups and tips wait as well: the notification is part of
 //    the HUD it hides.
-//  - Text: titles in capitals in the game's language (text.cpp), cut at 28 and 45 characters, and folded to ASCII
-//    for the narrow MakeDisplayString (its MultiByteToWideChar uses the Windows code page). The wide path (design
-//    1.7: the same allocation, the wide constructor 0x141239840 and the AddRef) is behind WideText=1 in
-//    fh2-mods\platform-popups.ini until it has been seen working in game (T10).
+//  - Text: titles in capitals in the game's language (text.cpp), cut at 28 and 45 characters, and given to the game
+//    as UTF-16 (design 1.7: MakeDisplayString's allocation, the wide constructor 0x141239840 and the AddRef), so every
+//    letter the game's fonts have shows, in any language (seen in game with Traditional Chinese in 2.10.0, T10). With
+//    WideText=0 in fh2-mods\platform-popups.ini, or when that code isn't as expected, the text is folded to ASCII
+//    for the narrow MakeDisplayString instead (its MultiByteToWideChar uses the Windows code page).
 // Every game address is checked against the exe on disk before use; a group that doesn't match turns off only what
 // needs it, with a log line. Game calls go through one SEH-guarded helper that holds no object with a destructor.
 // The hooks go in only in a session where a mod declared pop-ups or tips in fh2mod_init (ui_uses), as soon as the
@@ -39,6 +40,7 @@
 
 #include "hud_layer.hpp"
 #include "lang.hpp"
+#include "game.hpp"
 #include "platform.hpp"
 #include "seen.hpp"
 #include "text.hpp"
@@ -122,7 +124,8 @@ FH2Mod make_owner() {
 FH2Mod g_owner = make_owner();   // owns the hooks and the platform's own lines; never registered
 std::atomic<const FH2ModApi*> g_api{nullptr};
 std::atomic<uintptr_t> g_base{0};
-uintptr_t G(uintptr_t rva) { return g_base.load(std::memory_order_relaxed) + rva; }
+// FH2's offset `rva` in the running game (game.hpp): 0 when it has none.
+uintptr_t G(uintptr_t rva) { return game_at(g_base.load(std::memory_order_relaxed), rva); }
 void* GP(uintptr_t rva) { return reinterpret_cast<void*>(G(rva)); }
 
 LARGE_INTEGER qpf() {
@@ -180,8 +183,11 @@ struct Entry {
     uintptr_t rva;
     const char* hex;  // B: the bytes; S: the text (its NUL is compared too)
     uint64_t value;   // Q: the qword; T: the full target address
+    const char* ff_hex = nullptr;   // B: what Fast & Furious has there instead, where its code differs (2.10.0)
 };
 Entry B(uintptr_t rva, const char* hex) { return {'B', rva, hex, 0}; }
+// FH2's bytes, and Fast & Furious's own where its code is another shape (compared byte for byte there).
+Entry BF(uintptr_t rva, const char* hex, const char* ff_hex) { return {'B', rva, hex, 0, ff_hex}; }
 Entry Q(uintptr_t rva, uint64_t v) { return {'Q', rva, nullptr, v}; }
 Entry T(uintptr_t rva, uint64_t target) { return {'T', rva, nullptr, target}; }
 Entry S(uintptr_t rva, const char* text) { return {'S', rva, text, 0}; }
@@ -203,22 +209,32 @@ bool check_group(const char* group, const char* what_goes, const std::vector<Ent
     for (const Entry& e : es) {
         uint8_t want[256];
         std::size_t n = 0;
-        if (e.kind == 'B') {
+        // FH2's bytes and addresses, each the running game's own (game.hpp): code compared as code, data as it is
+        bool data = e.kind != 'B';
+        if (e.kind == 'B' && e.ff_hex && game_is_ff()) {
+            n    = parse_hex(e.ff_hex, want, sizeof want);
+            data = true;   // Fast & Furious's own bytes: as they are
+        } else if (e.kind == 'B') {
             n = parse_hex(e.hex, want, sizeof want);
         } else if (e.kind == 'S') {
             n = std::min(std::strlen(e.hex) + 1, sizeof want);
             std::memcpy(want, e.hex, n);
         } else if (e.kind == 'Q') {
-            std::memcpy(want, &e.value, 8);
-            n = 8;
+            const uint64_t v = game_pointer(e.value);
+            std::memcpy(want, &v, 8);
+            n = v ? 8 : 0;
         } else {
-            const auto rel = static_cast<int32_t>(static_cast<int64_t>(e.value) - static_cast<int64_t>(kImageBase + e.rva + 5));
+            const uint64_t target = game_pointer(e.value), site = game_rva(e.rva);
+            const auto rel = static_cast<int32_t>(static_cast<int64_t>(target) - static_cast<int64_t>(kImageBase + site + 5));
             want[0]        = 0xE8;
             std::memcpy(want + 1, &rel, 4);
-            n = 5;
+            n = target && site ? 5 : 0;
         }
-        if (!n || !disk_bytes_equal(GP(e.rva), want, n)) {
-            plog_f("code: %s: game+0x%llX doesn't match the exe on disk; %s", group, static_cast<unsigned long long>(e.rva), what_goes);
+        if (!n || !(data ? disk_data_equal(GP(e.rva), want, n) : disk_bytes_equal(GP(e.rva), want, n))) {
+            if (!G(e.rva) || !n)
+                plog_f("code: %s: FH2's game+0x%llX has no counterpart in %s; %s", group, static_cast<unsigned long long>(e.rva), game().name, what_goes);
+            else
+                plog_f("code: %s: game+0x%llX doesn't match the exe on disk; %s", group, static_cast<unsigned long long>(G(e.rva) - g_base.load()), what_goes);
             return false;
         }
     }
@@ -237,7 +253,7 @@ std::atomic<bool> g_watch{false};        // all three gate calls are watched
 std::atomic<bool> g_tracking{false};     // the page is tracked
 std::atomic<bool> g_suspend_ok{false};   // the HUD suspend can be read
 std::atomic<bool> g_option_ok{false};    // the Notifications option can be read
-std::atomic<bool> g_wide{false};         // WideText=1, and the wide constructor's code checked
+std::atomic<bool> g_wide{true};          // not WideText=0, and the wide constructor's code checked
 std::atomic<bool> g_tips_poll{false};    // the controller poll was started for tips
 std::atomic<DWORD> g_tick_thread{0};
 std::atomic<int> g_option{-1};           // 1 on, 0 off, -1 not known
@@ -458,14 +474,14 @@ struct OptionRead {
 };
 __attribute__((noinline)) void option_thunk(void* p) {
     auto* c     = static_cast<OptionRead*>(p);
-    void* store = reinterpret_cast<void* (*)()>(c->base + RVA_PROFILE)();
+    void* store = reinterpret_cast<void* (*)()>(game_at(c->base, RVA_PROFILE))();
     c->store    = store != nullptr;
     if (!store) return;
     alignas(16) unsigned char v[0x20] = {};   // a CVariant is 0x18 bytes
-    reinterpret_cast<void (*)(void*, void*, const char*)>(c->base + RVA_LOOKUP)(store, v, reinterpret_cast<const char*>(c->base + RVA_OPTION_PATH));
+    reinterpret_cast<void (*)(void*, void*, const char*)>(game_at(c->base, RVA_LOOKUP))(store, v, reinterpret_cast<const char*>(game_at(c->base, RVA_OPTION_PATH)));
     std::memcpy(&c->value, v + 8, sizeof c->value);
     std::memcpy(&c->type, v + 0x10, sizeof c->type);
-    reinterpret_cast<void (*)(void*)>(c->base + RVA_VARIANT_DTOR)(v);
+    reinterpret_cast<void (*)(void*)>(game_at(c->base, RVA_VARIANT_DTOR))(v);
 }
 
 // The tick only. The game reads it when a pop-up is sent, so the platform reads it only around its own: once a second
@@ -512,12 +528,12 @@ struct ShowCall {
 // The wide copy of MakeDisplayString (design 1.7): its allocation from the per-thread heap, the wide constructor in
 // place of the narrow one, and the AddRef, exactly as 0x14032333F-0x1403233AB does them. The tick's thread only.
 __attribute__((noinline)) void make_wide(uintptr_t base, void** out, const wchar_t* text) {
-    const uint32_t index = *reinterpret_cast<const uint32_t*>(base + RVA_TLS_INDEX);
+    const uint32_t index = *reinterpret_cast<const uint32_t*>(game_at(base, RVA_TLS_INDEX));
     auto* const* slots   = reinterpret_cast<uint8_t* const*>(__readgsqword(0x58));
     const uint16_t tag   = *reinterpret_cast<const uint16_t*>(slots[index] + 0x124);
-    void* heap           = reinterpret_cast<void* (*)(uint64_t)>(base + RVA_STRING_HEAP)(0x124);
-    void* mem            = reinterpret_cast<void* (*)(void*, uint64_t, uint64_t, uint64_t)>(base + RVA_STRING_ALLOC)(heap, 0x18, tag, 0);
-    void* obj            = mem ? reinterpret_cast<void* (*)(void*, const wchar_t*, int)>(base + RVA_STRING_WCTOR)(mem, text, -1) : nullptr;
+    void* heap           = reinterpret_cast<void* (*)(uint64_t)>(game_at(base, RVA_STRING_HEAP))(0x124);
+    void* mem            = reinterpret_cast<void* (*)(void*, uint64_t, uint64_t, uint64_t)>(game_at(base, RVA_STRING_ALLOC))(heap, 0x18, tag, 0);
+    void* obj            = mem ? reinterpret_cast<void* (*)(void*, const wchar_t*, int)>(game_at(base, RVA_STRING_WCTOR))(mem, text, -1) : nullptr;
     *out                 = nullptr;
     if (obj) reinterpret_cast<void (*)(void*)>((*reinterpret_cast<void***>(obj))[2])(obj);
     *out = obj;
@@ -526,14 +542,14 @@ __attribute__((noinline)) void make_wide(uintptr_t base, void** out, const wchar
 // The three display strings, then Show, which takes them by value and releases them itself (as Achievements does).
 __attribute__((noinline)) void show_thunk(void* p) {
     auto* c     = static_cast<ShowCall*>(p);
-    auto make   = reinterpret_cast<void** (*)(void**, const char*, int)>(c->base + RVA_MAKE_STRING);
+    auto make   = reinterpret_cast<void** (*)(void**, const char*, int)>(game_at(c->base, RVA_MAKE_STRING));
     void* s[3]  = {};
     for (int i = 0; i < 2; ++i) {
         if (c->wide) make_wide(c->base, &s[i], c->wtext[i]);
         else make(&s[i], c->text[i], -1);
     }
     make(&s[2], c->text[2], -1);   // the icon's name is always ASCII
-    reinterpret_cast<void (*)(void*, void**, void**, void**)>(c->base + RVA_SHOW)(c->comp, &s[0], &s[1], &s[2]);
+    reinterpret_cast<void (*)(void*, void**, void**, void**)>(game_at(c->base, RVA_SHOW))(c->comp, &s[0], &s[1], &s[2]);
 }
 
 // A pop-up's sound (FH2_SOUND_ 1 to 11; NOTIFY is never played with one: the game chimes), through play_ui_sound's
@@ -660,9 +676,13 @@ void start_thread() {
                                   B(0x2E1230, "80 7F 38 00 74 56"),         // "loaded": the type reads -1 before
                                   B(RVA_VARIANT_DTOR, "48 8D 05 39 D3 DF 01 83 CA FF 48 89 01 E9 3E 95 00 00"),
                                   // the gate reads it this way: profile, lookup, the int at +8, then "test ebx,ebx; jg show"
-                                  B(0x75495C, "E8 1F 73 3D 00 48 85 C0 74 29 4C 8D 05 8B 21 6B 01 48 8D 54 24 70 48 8B C8 E8 76 C8 B8 FF 90 48 8B C8 "
+                                  BF(0x75495C, "E8 1F 73 3D 00 48 85 C0 74 29 4C 8D 05 8B 21 6B 01 48 8D 54 24 70 48 8B C8 E8 76 C8 B8 FF 90 48 8B C8 "
                                               "E8 2D FE 1C 00 8B D8 48 8D 4C 24 70 E8 F1 8E 92 00 E8 4C E6 CB 00 48 8B 10 48 8B C8 FF 92 80 01 00 00 "
-                                              "4C 8B A4 24 F0 00 00 00 85 DB 7F 09 83 F8 53 0F 85 9E 01 00 00"),
+                                              "4C 8B A4 24 F0 00 00 00 85 DB 7F 09 83 F8 53 0F 85 9E 01 00 00",
+                                     // Fast & Furious: the same, its state 0x56 where FH2 has 0x53
+                                     "E8 8F 78 3D 00 48 85 C0 74 29 4C 8D 05 43 03 6A 01 48 8D 54 24 70 48 8B C8 E8 D6 9D B5 FF 90 48 8B C8 E8 "
+                                     "AD F7 03 01 8B D8 48 8D 4C 24 70 E8 41 5D 91 00 E8 9C C2 CA 00 48 8B 10 48 8B C8 FF 92 80 01 00 00 4C 8B "
+                                     "A4 24 F0 00 00 00 85 DB 7F 09 83 F8 56 0F 85 9E 01 00 00"),
                                   S(RVA_OPTION_PATH, "Options/MinorNotifications"),
                               });
     const bool page_code = check_group("pop-ups: the HUD page", "pop-ups are sent as if the driving view were always up",
@@ -682,6 +702,10 @@ void start_thread() {
                                    B(0x78B211, "C6 81 A8 00 00 00 01"),   // HUDModuleAR's
                                    B(0x785CE7, "C6 81 A8 00 00 00 00"),   // the resume clears it
                                });
+    if (g_wide.load() && !G(RVA_TLS_INDEX)) {
+        plog_f("wide text: the string heap's slot has no counterpart in %s; pop-up text is folded to ASCII after all", game().name);
+        g_wide = false;
+    }
     if (g_wide.load())
         g_wide = check_group("pop-ups: wide text", "pop-up text is folded to ASCII after all",
                              {
@@ -731,7 +755,7 @@ void start_thread() {
     g_ready.store(true, std::memory_order_release);
     plog_f("pop-ups and tips are ready: the watch on the game's own %s, the HUD page %s, the Notifications setting %s, the HUD suspend %s, text %s",
            g_watch.load() ? "in" : "not in", g_tracking.load() ? "tracked" : "not tracked", g_option_ok.load() ? "read" : "not read",
-           g_suspend_ok.load() ? "read" : "not read", g_wide.load() ? "wide (WideText=1)" : "folded to ASCII");
+           g_suspend_ok.load() ? "read" : "not read", g_wide.load() ? "given to the game as UTF-16" : "folded to ASCII");
 }
 
 void start() {
@@ -865,10 +889,10 @@ void popups_set_tip_seen(FH2Mod* m, const char* key, int seen) {
 // ---- the platform -----------------------------------------------------------------------------------------------
 
 void popups_prepare(const FH2ModApi* api) {
-    const fs::path ini = azimuth_dir() / L"fh2-mods" / L"platform-popups.ini";
-    if (GetPrivateProfileIntW(L"popups", L"WideText", 0, ini.c_str()) == 1) {
-        g_wide = true;
-        plog_f("WideText=1 (fh2-mods\\platform-popups.ini): pop-up text goes to the game as UTF-16, untested in game until T10 passes");
+    const fs::path ini = mods_dir() / L"platform-popups.ini";
+    if (GetPrivateProfileIntW(L"popups", L"WideText", 1, ini.c_str()) == 0) {
+        g_wide = false;
+        plog_f("WideText=0 (fh2-mods\\platform-popups.ini): pop-up text is folded to ASCII for the game's narrow text");
     }
     g_api = api;
     // The hooks only in a session where a mod declared pop-ups or tips (see the top of this file); the controller

@@ -154,7 +154,7 @@ static bool hud_started(const std::string& log) {
 // finished, one way or another.
 static bool full_started(const std::string& log) {
     return has(log, "[Pop-ups] pop-ups and tips are ") && (has(log, "[Database guards] on (") || has(log, "[Database guards] off")) &&
-           has(log, "[Car info] ");
+           has(log, "[Car info] ") && has(log, "[TestMod] sound once the code is ready: ");   // TestMod's thread on the game (its last line)
 }
 
 // fh2mod.exe with these arguments: its exit code and what it printed (platform 2.8.0's commands).
@@ -444,6 +444,11 @@ int wmain(int argc, wchar_t** argv) {
     }
     // the game's UI.zip is here (FH2_MEDIA), so the MODS menus are written: the title screen's line points at them
     const bool menus = fs::exists(L"FH2\\Mount\\media\\UI.zip");
+    // In "full", the game is mapped once every mod has started ("N mod(s) loaded" is logged after the last
+    // fh2mod_init): ZzEarlyMod's and TestMod's at_code_ready calls (API 14) are asked for before the code is ready,
+    // however long the DLLs take to load (a network drive, an antivirus scan), so they're always taken.
+    if (argc > 2 && phase == L"full")
+        for (int i = 0; i < 1500 && !has(slurp(L"fh2-mods\\platform.log"), " mod(s) loaded"); ++i) Sleep(20);
     if (argc > 2) map_game(argv[2], menus); // "press Play"
     // the online phases (platform 2.8.0): run after "removed", with OfflineMod and an FH2MP.dll
     const bool online_phase = phase.rfind(L"online", 0) == 0 || phase == L"fh2mp-off";
@@ -483,7 +488,7 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("---- platform.log\n%s----\n", log.c_str());
 
     if (phase == L"full") {
-        CHECK(has(log, "FH2 Mod Platform 2.9.4 (API 13)"));
+        CHECK(has(log, "FH2 Mod Platform 2.10.0 (API 14)"));
         CHECK(has(log, "media overrides: Extra Options isn't loaded, so the platform mounts mediaoverride"));
         // decided once, at start, and said so; the files, text and database below are where it said
         CHECK(has(log, own_layer() ? "media overrides: this Azimuth folder has data\\titles\\1A96545B (where Azimuth keeps the game's T:\\ "
@@ -495,6 +500,24 @@ int wmain(int argc, wchar_t** argv) {
         // A mod from before the platform loads once the game is known to be FH2 (platform 2.8.0).
         CHECK(fs::exists("legacy_ran.txt") == (argc > 2));
         CHECK(has(log, "game: Azimuth started Forza Horizon 2 (the 24 Nov 2015 exe") == (argc > 2));
+        // API 14 (platform 2.10.0). ZzEarlyMod is started first (FH2MOD_START_FIRST), before AaaMod, whose name sorts
+        // first. TestMod: which game runs, an offset of FH2's (itself in FH2), a file from a zip in media, and a call
+        // the moment the code is ready, made before wait_for_code returned, after ZzEarlyMod's, which crashed.
+        CHECK(has(log, "[ZzEarlyMod] started") && log.find("[ZzEarlyMod] started") < log.find("[AaaMod]"));
+        // and before any other DLL is even loaded: start-first DLLs are loaded and started first
+        CHECK(has(log, "loaded AaaMod.dll") && log.find("[ZzEarlyMod] started") < log.find("loaded AaaMod.dll"));
+        CHECK(has(log, "[TestMod] api 14: game 1, game_offset 0x199FBE0, read_game_file ok"));
+        CHECK(has(log, "[TestMod] read_game_file: no NoSuch.str in media\\TestRead.zip"));
+        CHECK(has(log, "[TestMod] at_code_ready: will run as the game's code is ready, before any wait_for_code returns") &&
+              has(log, "[TestMod] at_code_ready 1"));
+        CHECK(has(log, "[ZzEarlyMod] at_code_ready: crashed after ") == (argc > 2) &&
+              has(log, "(exception 0xC0000005); the platform carried on, with the other mods' and the game") == (argc > 2));
+        CHECK(has(log, "[TestMod] at_code_ready: ran in ") == (argc > 2) &&
+              (argc <= 2 || log.find("[ZzEarlyMod] at_code_ready: crashed") < log.find("[TestMod] at_code_ready: ran in ")));
+        CHECK(has(log, "[TestMod] wait_for_code returned after the at_code_ready call ran") == (argc > 2));
+        CHECK(!has(log, "[TestMod] wait_for_code returned before"));
+        CHECK(has(log, "[TestMod] at_code_ready: the game's code is ready already, so it wasn't taken") == (argc > 2) &&
+              has(log, "[TestMod] at_code_ready once the code is ready: 0") == (argc > 2));
         CHECK(log.find("[TestMod] built for FH2 Mod Platform 9.9.9") != std::string::npos);
         CHECK(log.find("overrides another mod's string") != std::string::npos);
         // TestMod loads after HelloMod, so its edit of the same key wins.
@@ -724,11 +747,13 @@ int wmain(int argc, wchar_t** argv) {
                 CHECK(has(log, "[TestMod] sound from a thread: 0") && !has(log, "so SHUTTER wasn't played") && !has(log, "[UI sounds]"));
             } else {
                 // The game mapped: its sound code is checked against the exe and matches, but this copy of the game has no
-                // sound player, so nothing plays either. The first of the two sounds after the game is there says so, once
-                // (SELECT from fh2mod_init may come before the game, and then says it isn't running yet).
+                // sound player, so nothing plays either. The first sound after the game is there says so, once: at the
+                // latest the one TestMod plays once wait_for_code has returned, so it's there however slow the start (SELECT
+                // from fh2mod_init comes before the game, and the 300 ms thread's may too, and then say it isn't running yet).
                 CHECK(count(log, "[TestMod] play_ui_sound: the game's sound isn't up yet, so ") == 1 && count(log, line.c_str()) <= 1);
                 CHECK(has(log, "[UI sounds] code: the game's sound player and the eleven sounds' names are as expected"));
-                CHECK(has(log, "[TestMod] sound from a thread: 0") && !has(log, "play_ui_sound: the game's sound code isn't as expected"));
+                CHECK(has(log, "[TestMod] sound from a thread: 0") && has(log, "[TestMod] sound once the code is ready: 0") &&
+                      !has(log, "play_ui_sound: the game's sound code isn't as expected"));
             }
         }
         // show_message_box: only from the mod's page, setting and title callbacks
@@ -838,7 +863,7 @@ int wmain(int argc, wchar_t** argv) {
             CHECK(id.size() >= 17 && id[8] == '-' && id[15] == '-' && id.substr(16) == std::to_string(GetCurrentProcessId()));
             CHECK(has(log, ("session " + id + ": started ").c_str()));
             const std::string copy = slurp(fs::path(L"fh2-mods\\platform-logs") / ("platform-" + id + ".log"));
-            CHECK(has(copy, "FH2 Mod Platform 2.9.4 (API 13)") && has(copy, "[TestMod] session id "));
+            CHECK(has(copy, "FH2 Mod Platform 2.10.0 (API 14)") && has(copy, "[TestMod] session id "));
             CHECK(slurp(fs::path(L"TestModData\\logs") / (id + ".log")) == "test mod's own log\n");
             CHECK(has(log, ("[TestMod] session log: TestModData\\logs\\" + id + ".log (the newest 3 kept)").c_str()));
             CHECK(has(log, "[TestMod] bad log folder refused") &&
@@ -858,7 +883,7 @@ int wmain(int argc, wchar_t** argv) {
                       !has(log, "[TestMod] save snapshot asked for"));
             }
             CHECK(has(status, ("\"session\": \"" + id + "\"").c_str()) && has(status, "\"state\": \"running\"") &&
-                  has(status, "\"platform\": \"2.9.4\"") && has(status, "\"TestMod\": \"1.0.0\""));
+                  has(status, "\"platform\": \"2.10.0\"") && has(status, "\"TestMod\": \"1.0.0\""));
         }
         // The game's menus were given: the pages are written. (Not with the game mapped: this
         // test's copy of it doesn't pass the menus' code checks, so the platform takes them out; see map_game.)
@@ -958,7 +983,7 @@ int wmain(int argc, wchar_t** argv) {
             CHECK(has(installed, "set later."));
             // the platform's own lines as whole sentences, one for each state (platform 2.9.0)
             CHECK(has(installed, "Heading=\"Version 0.5.0 (doesn't check for updates)\""));
-            CHECK(has(installed, "It isn't working: It needs FH2 Mod Platform 9.9.9 or newer; this is 2.9.4. Reinstall it to get the "
+            CHECK(has(installed, "It isn't working: It needs FH2 Mod Platform 9.9.9 or newer; this is 2.10.0. Reinstall it to get the "
                                  "platform it came with. fh2-mods\\platform.log has more."));
             // "One home" (platform 2.9.0): YOUR MODS, "MODS / YOUR MODS", a row per mod ending in ">" with what A shows
             CHECK(has(installed, "Tag=\"MODS\" Content=\"YOUR MODS\""));
@@ -1011,7 +1036,7 @@ int wmain(int argc, wchar_t** argv) {
             // view, with one row while nothing has shown); no UI templates page without Developer=1. AaaMod's page has the
             // platform's Pop-ups row; TestMod has a row of its own (FH2_UI_USES_OWN_SWITCH), so it has none.
             {
-                CHECK(has(installed, "local:BindingProxy.A=\"FH2 Mod Platform\" local:BindingProxy.C=\"2.9.4  &gt;\""));
+                CHECK(has(installed, "local:BindingProxy.A=\"FH2 Mod Platform\" local:BindingProxy.C=\"2.10.0  &gt;\""));
                 CHECK(has(installed, "Heading=\"FH2 Mod Platform\" Description=\"Pop-ups and tips from every mod, and the last ones shown. Press A to open it.\""));
                 CHECK(has(installed, "Tag=\"MODS\" Content=\"FH2 MOD PLATFORM\"") && has(installed, "Content=\"RECENT POP-UPS\""));
                 const std::size_t heading = installed.find("Heading=\"Pop-ups and tips\""), choice = installed.find("Heading=\"Mod pop-ups\"");

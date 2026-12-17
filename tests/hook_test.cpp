@@ -43,6 +43,11 @@
 // platform leaves the slots to the stand-in and the packs are lost. "eo-packs-slow": as "eo-packs" with GateMod,
 // whose start takes 3 s, so the game asks for its database before the platform's first write: the lookup waits for
 // that write, and the packs stay in. These five run without HookMod (see check_eo_packs below).
+//
+// Fast & Furious (platform 2.10.0), "ff": the folder is set up for Fast & Furious only, and the game mapped is FH2's
+// exe with Fast & Furious's header (its date stamp and size), as is the copy in FF\Mount, so the platform runs as in
+// Fast & Furious with no Fast & Furious exe needed. In fh2ff-mods, AskMod asks which game runs and OldMod doesn't;
+// each hooks a function of the game once its code is ready. OldMod's is refused, as made for FH2; AskMod's goes in.
 #include <windows.h>
 
 #include <algorithm>
@@ -106,9 +111,23 @@ static void stub_file_system(char* game);
 
 // Maps the exe the way Azimuth does, enough for its bytes and protections:
 // sections at their addresses, code read/execute, read-only data read-only.
-static char* map_game(const wchar_t* path, bool change_volume_code, bool other_game = false, bool packs = false) {
+// Fast & Furious's exe's date stamp and size, which the "ff" phase gives FH2's.
+constexpr DWORD kFfStamp = 0x55B62FDE, kFfSize = 0x3A89000;
+
+static std::vector<char> read_exe(const wchar_t* path, bool ff) {
     std::ifstream in{path, std::ios::binary};
     std::vector<char> file((std::istreambuf_iterator<char>(in)), {});
+    if (ff && file.size() >= 4096) {
+        auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(file.data() + reinterpret_cast<IMAGE_DOS_HEADER*>(file.data())->e_lfanew);
+        nt->FileHeader.TimeDateStamp   = kFfStamp;
+        nt->OptionalHeader.SizeOfImage = kFfSize;
+    }
+    return file;
+}
+
+static char* map_game(const wchar_t* path, bool change_volume_code, bool other_game = false, bool packs = false,
+                      bool ff = false) {
+    std::vector<char> file = read_exe(path, ff);
     if (file.size() < 4096) return nullptr;
     auto* dos  = reinterpret_cast<IMAGE_DOS_HEADER*>(file.data());
     auto* nt   = reinterpret_cast<IMAGE_NT_HEADERS64*>(file.data() + dos->e_lfanew);
@@ -651,7 +670,7 @@ static void check_eo_packs(const std::wstring& phase, char* game) {
     }
     log = slurp(L"fh2-mods\\platform.log");
     std::printf("---- platform.log\n%s----\n", log.c_str());
-    CHECK(has(log, "FH2 Mod Platform 2.9.4 (API 13)"));
+    CHECK(has(log, "FH2 Mod Platform 2.10.0 (API 14)"));
     CHECK(has(log, "media overrides: Extra Options is here, so mediaoverride is left to it"));
     std::printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
     std::fflush(stdout);
@@ -762,7 +781,7 @@ static void check_spacers(char* game) {
         Sleep(100);
     }
     std::printf("---- platform.log\n%s----\n", log.c_str());
-    CHECK(has(log, "FH2 Mod Platform 2.9.4 (API 13)"));
+    CHECK(has(log, "FH2 Mod Platform 2.10.0 (API 14)"));
     CHECK(has(log, "[Wheel spacers] on: 1 car(s) have wheel spacers as parts under Tires & Rims (Front Track Width, Rear Track "
                    "Width), from car packs"));
     CHECK(has(log, "[Wheel spacers] hooked function game+0x3CDC0") && has(log, "[Wheel spacers] hooked instruction game+0x10567FB") &&
@@ -866,7 +885,7 @@ static void check_spacers(char* game) {
 int wmain(int argc, wchar_t** argv) {
     if (argc < 3) {
         std::printf("usage: azimuth.exe plain|eo|eo-hidden|eo-packs|eo-packs-slow|eo-packs-refused|eo-packs-late|eo-packs-changed|spacers|wine-builtin|changed-code|crash|other-game|"
-                    "skip-launcher "
+                    "skip-launcher|ff "
                     "<forza_durango_release_final.exe> [--skip-launcher]\n");
         return 2;
     }
@@ -876,6 +895,12 @@ int wmain(int argc, wchar_t** argv) {
         SetUnhandledExceptionFilter(after_crash);
     }
     const bool other_game = phase == L"other-game" || phase == L"skip-launcher";
+    const bool ff         = phase == L"ff";
+    if (ff) {   // the game's copy on disk, where the platform checks code against it
+        const std::vector<char> exe = read_exe(argv[2], true);
+        fs::create_directories("FF\\Mount\\media\\Stripped\\StringTables");   // what the platform looks for in a Mount folder
+        std::ofstream("FF\\Mount\\forza_durango_release_final.exe", std::ios::binary).write(exe.data(), static_cast<std::streamsize>(exe.size()));
+    }
     if (other_game) std::ofstream{"other_game.txt"} << "1"; // for HookMod
     const bool eo    = phase == L"eo" || phase == L"eo-hidden";
     const bool packs = phase.rfind(L"eo-packs", 0) == 0;
@@ -906,8 +931,26 @@ int wmain(int argc, wchar_t** argv) {
     }
     CHECK(LoadLibraryW(L"d3dcompiler_47.dll") != nullptr);
     Sleep(500);
-    char* game = map_game(argv[2], phase == L"changed-code" || phase == L"eo-packs-changed", other_game, packs);
+    char* game = map_game(argv[2], phase == L"changed-code" || phase == L"eo-packs-changed", other_game, packs, ff);
     CHECK(game != nullptr); // "press Play"
+    if (ff) {
+        std::string log;
+        for (int i = 0; i < 300 && !(has(log, "[AskMod] hook ") && has(log, "[OldMod] hook ")); ++i) {
+            Sleep(100);
+            log = slurp(L"fh2ff-mods\\platform.log");
+        }
+        std::printf("---- fh2ff-mods\\platform.log\n%s----\n", log.c_str());
+        CHECK(has(log, "game: Forza Horizon 2 Presents Fast & Furious"));
+        CHECK(has(log, "hooks: checking game code against") && !has(log, "couldn't read the game exe"));
+        CHECK(has(log, "[AskMod] game 2"));
+        CHECK(has(log, "[AskMod] hooked function game+0x2A9400") && has(log, "[AskMod] hook went in"));
+        CHECK(has(log, "[OldMod] made for Forza Horizon 2: it never asked which game runs") && has(log, "[OldMod] hook refused"));
+        CHECK(!has(log, "[OldMod] hooked function"));
+        CHECK(!fs::exists("fh2-mods\\platform.log"));
+        std::printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
+        std::fflush(stdout);
+        TerminateProcess(GetCurrentProcess(), fails);
+    }
     if (packs && game) check_eo_packs(phase, game);
     if (phase == L"spacers" && game) {
         check_spacers(game);
@@ -934,7 +977,7 @@ int wmain(int argc, wchar_t** argv) {
     Sleep(200);
     log = slurp(L"fh2-mods\\platform.log");
     std::printf("---- platform.log\n%s----\n", log.c_str());
-    CHECK(has(log, "FH2 Mod Platform 2.9.4 (API 13)"));
+    CHECK(has(log, "FH2 Mod Platform 2.10.0 (API 14)"));
     if (other_game) {
         Sleep(500); // whatever the platform would still do once the game is up
         log = slurp(L"fh2-mods\\platform.log");

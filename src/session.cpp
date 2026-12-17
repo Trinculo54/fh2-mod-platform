@@ -6,6 +6,7 @@
 // on each change, and marked "crashed" by the crash handler, which only has fixed buffers (the
 // heap may be what broke), so the file's head is kept ready for it.
 #include "hud_layer.hpp"
+#include "game.hpp"
 #include "platform.hpp"
 #include "updates.hpp"
 
@@ -93,7 +94,7 @@ FILE* start_session() {
                   t.wSecond);
     g_id      = id;
     g_started = started;
-    const fs::path dir = azimuth_dir() / L"fh2-mods" / L"platform-logs";
+    const fs::path dir = mods_dir() / L"platform-logs";
     std::error_code ec;
     fs::create_directories(dir, ec);
     prune(dir, L"platform-", L".log", kSessionLogs - 1, false);
@@ -137,7 +138,7 @@ void write_session_status() {
     std::snprintf(g_head[ix], kHeadSize, "%s", head.c_str());
     g_head_ix = ix;
     const std::string body = head + "  \"state\": \"running\"\r\n}\r\n";
-    const fs::path file    = azimuth_dir() / L"fh2-mods" / L"platform-session.json";
+    const fs::path file    = mods_dir() / L"platform-session.json";
     const fs::path tmp     = file.wstring() + L".tmp";
     if (FILE* f = _wfopen(tmp.c_str(), L"wb")) {
         const bool ok = std::fwrite(body.data(), 1, body.size(), f) == body.size();
@@ -178,7 +179,7 @@ bool g_snap_closed   = false;        // every fh2mod_init has returned
 bool g_snap_platform = false;        // the platform's own copy started this session (platform_save_snapshot), until it fails
 int g_snap_earlier   = -1;           // whether save-snapshots had one from an earlier session: -1 not looked yet
                                      // (platform_save_snapshots_kept looks once a session)
-fs::path saves_dir() { return azimuth_dir() / L"data" / L"titles" / L"1A96545B" / L"saves"; }
+fs::path saves_dir() { return title_dir() / L"saves"; }
 
 // The platform's own copies (car packs' cars missing from the database) are save-snapshots\car-packs-<session id>,
 // kept apart from the mods' when either is pruned, so mods asking for copies every session don't prune them away.
@@ -195,7 +196,7 @@ struct SnapJob {
 DWORD WINAPI copy_saves(LPVOID p) {
     const SnapJob j = *static_cast<SnapJob*>(p);
     delete static_cast<SnapJob*>(p);
-    const fs::path root = azimuth_dir() / L"fh2-mods" / L"save-snapshots";
+    const fs::path root = mods_dir() / L"save-snapshots";
     const fs::path to   = root / j.folder;
     std::error_code ec;
     fs::create_directories(to, ec);
@@ -297,7 +298,7 @@ bool platform_save_snapshots_kept() {
     }
     std::error_code ec;
     bool found = false;
-    for (const auto& e : fs::directory_iterator(azimuth_dir() / L"fh2-mods" / L"save-snapshots", ec)) {
+    for (const auto& e : fs::directory_iterator(mods_dir() / L"save-snapshots", ec)) {
         const std::wstring name = e.path().filename().wstring();
         if (e.is_directory(ec) && name.rfind(kPlatformSnapshots, 0) == 0 && name != mine) {
             found = true;

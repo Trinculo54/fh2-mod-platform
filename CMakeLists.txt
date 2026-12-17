@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 # Bump VERSION before tagging a release (the tag build checks they match).
-project(fh2_mod_platform VERSION 2.9.4 LANGUAGES C CXX RC)
+project(fh2_mod_platform VERSION 2.10.0 LANGUAGES C CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -61,7 +61,7 @@ set_source_files_properties(${_sqlite_src} PROPERTIES
     COMPILE_OPTIONS "$<IF:$<BOOL:${MSVC}>,/W0;/O1,-w;-Os>"
     COMPILE_DEFINITIONS "SQLITE_OMIT_LOAD_EXTENSION;SQLITE_DEFAULT_MEMSTATUS=0")
 
-add_library(fh2mod_platform SHARED src/platform.cpp src/strings.cpp src/updates.cpp src/files.cpp
+add_library(fh2mod_platform SHARED src/platform.cpp src/game.cpp src/strings.cpp src/updates.cpp src/files.cpp
             src/database.cpp src/car_ids.cpp src/media_overrides.cpp src/car_packs.cpp src/titles.cpp src/session.cpp src/hotkeys.cpp src/commands.cpp src/crash.cpp src/hooks.cpp src/settings.cpp src/pad_layer.cpp src/xml_text.cpp src/lang.cpp src/text.cpp src/l10n.cpp src/ui_templates.cpp src/ui_rules.cpp src/ui_sounds.cpp src/popup_queue.cpp src/popups.cpp src/seen.cpp src/wine.cpp src/xaml_safety.cpp src/page_guard.cpp src/ui_player.cpp src/db_guards.cpp src/db_guard_rules.cpp src/spacers.cpp src/spacer_rules.cpp src/car_buckets.cpp src/car_bucket_rules.cpp src/car_info.cpp src/car_info_rules.cpp src/version.rc ${_minhook_src} ${_sqlite_src})
 target_include_directories(fh2mod_platform PRIVATE third_party/minhook/include ${_minhook} third_party/sqlite)
 if(NOT MSVC)
@@ -116,6 +116,11 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_include_directories(platform_test PRIVATE include src third_party/sqlite ${CMAKE_CURRENT_BINARY_DIR}/generated)
         target_compile_definitions(platform_test PRIVATE UNICODE _UNICODE)
         target_link_options(platform_test PRIVATE -municode -static -Wl,--image-base=0x10000000)
+        # FFFeature: the menus in Fast & Furious, tried by hand (fh2ff-mods): tile pages, a title entry, map and travel commands.
+        add_library(ff_feature_mod SHARED tests/ff_feature_mod.cpp)
+        target_link_libraries(ff_feature_mod PRIVATE fh2mod_api)
+        target_link_options(ff_feature_mod PRIVATE -static)
+        set_target_properties(ff_feature_mod PROPERTIES OUTPUT_NAME FFFeatureMod PREFIX "")
         add_library(test_mod SHARED tests/test_mod.cpp)
         target_link_libraries(test_mod PRIVATE fh2mod_api)
         set_target_properties(test_mod PROPERTIES OUTPUT_NAME TestMod PREFIX "")
@@ -124,6 +129,11 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_link_libraries(precise_mod PRIVATE fh2mod_api)
         set_target_properties(precise_mod PROPERTIES OUTPUT_NAME PreciseTest PREFIX "")
         target_link_options(precise_mod PRIVATE -static)
+        # Started first (FH2MOD_START_FIRST), with an at_code_ready call that crashes: the "full" phase (API 14).
+        add_library(early_mod SHARED tests/early_mod.cpp)
+        target_link_libraries(early_mod PRIVATE fh2mod_api)
+        set_target_properties(early_mod PROPERTIES OUTPUT_NAME ZzEarlyMod PREFIX "")
+        target_link_options(early_mod PRIVATE -static)
         add_library(aaa_mod SHARED tests/aaa_mod.cpp)
         target_link_libraries(aaa_mod PRIVATE fh2mod_api)
         set_target_properties(aaa_mod PROPERTIES OUTPUT_NAME AaaMod PREFIX "")
@@ -144,6 +154,14 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_link_libraries(hook_mod PRIVATE fh2mod_api)
         set_target_properties(hook_mod PROPERTIES OUTPUT_NAME HookMod PREFIX "")
         target_link_options(hook_mod PRIVATE -static)
+        # The "ff" phase's mods: one asks which game runs (AskMod), one doesn't (OldMod).
+        foreach(_ff_mod AskMod OldMod)
+            add_library(${_ff_mod} SHARED tests/ff_hook_mod.cpp)
+            target_link_libraries(${_ff_mod} PRIVATE fh2mod_api)
+            set_target_properties(${_ff_mod} PROPERTIES OUTPUT_NAME ${_ff_mod} PREFIX "")
+            target_link_options(${_ff_mod} PRIVATE -static)
+        endforeach()
+        target_compile_definitions(AskMod PRIVATE FF_ASKS=1)
         add_library(fake_winmm SHARED tests/fake_winmm.cpp)
         set_target_properties(fake_winmm PROPERTIES OUTPUT_NAME winmm PREFIX "")
         target_link_options(fake_winmm PRIVATE -static)
@@ -219,6 +237,10 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         add_executable(text_test tests/text_test.cpp src/text.cpp)
         target_include_directories(text_test PRIVATE src)
         target_link_options(text_test PRIVATE -static)
+        # Which game, and FH2's offsets in Fast & Furious (src/game.cpp, src/ff_offsets.inc), with no game: run game_test.exe.
+        add_executable(game_test tests/game_test.cpp src/game.cpp ${_minhook}/hde/hde64.c)
+        target_include_directories(game_test PRIVATE include src ${_minhook})
+        target_link_options(game_test PRIVATE -static)
         # Mods' translations and text in the game's language (src/l10n.cpp), with no game: run l10n_test.exe.
         add_executable(l10n_test tests/l10n_test.cpp src/l10n.cpp src/text.cpp)
         target_include_directories(l10n_test PRIVATE include src)

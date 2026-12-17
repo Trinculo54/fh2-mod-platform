@@ -33,13 +33,21 @@
 extern "C" {
 #endif
 
-#define FH2MOD_API_VERSION 13
+#define FH2MOD_API_VERSION 14
 
 #ifdef __cplusplus
 #define FH2MOD_EXPORT extern "C" __declspec(dllexport)
 #else
 #define FH2MOD_EXPORT __declspec(dllexport)
 #endif
+
+/* Started first (platform 2.10.0): the platform loads the DLLs with this and calls their fh2mod_init (in their
+   usual order) before it even loads the others, for a mod that has to change something the game does as it starts,
+   which a slow mod would make it miss (skipping the intro, built within a second of the game's code being up).
+   Put it at file scope in one source file. Keep that fh2mod_init quick: the other mods wait for it. It isn't a
+   promise: the game's code can still be up first if this DLL itself is slow to load (from a network drive, or
+   under an antivirus scan), so check at_code_ready's answer. Older platforms ignore it. */
+#define FH2MOD_START_FIRST FH2MOD_EXPORT const int fh2mod_early = 1;
 
 /* Opaque handle for one registered mod. */
 typedef struct FH2Mod FH2Mod;
@@ -880,7 +888,40 @@ typedef struct FH2ModApi {
        From any thread. Check api_version >= 13 (or api->size) before calling.
        Export: fh2mod_player_car_id. */
     int32_t (*player_car_id)(void);
+
+    /* ---- API 14 (platform 2.10.0) ---- */
+
+    /* Which game the platform runs for: FH2MOD_GAME_FH2 (Forza Horizon 2's 24 Nov 2015 exe,
+       mods in fh2-mods) or FH2MOD_GAME_FF (Forza Horizon 2 Presents Fast & Furious's
+       27 Jul 2015 exe, mods in fh2ff-mods). Known before any mod loads, so it can be read
+       from fh2mod_init. A mod only ever loads in the game whose folder it's in; this is for
+       a DLL shipped for both. */
+    uint32_t (*game)(void);
+    /* The running game's offset for FH2's (an FH2_GAME_... from fh2game.h, or any offset
+       of the 24 Nov 2015 exe): itself in FH2, and in Fast & Furious its counterpart, or 0
+       when the platform doesn't know one (the platform knows those it uses and fh2game.h's).
+       Some of these counterparts are a close match, not a certain one. So before hooking
+       one, check the code there yourself, against the bytes Fast & Furious's own exe has at
+       that offset: its instructions reach other addresses than FH2's, so fh2game.h's _BYTES
+       don't match there. The platform's hook functions only check that the memory is the
+       same as the running exe on disk; they don't compare Fast & Furious's code with FH2's. */
+    uintptr_t (*game_offset)(uintptr_t fh2_offset);
+    /* A file from one of the game's own media zips, as the game ships it (not as mods have
+       changed it): read_game_file(mod, "UI.zip", "Scenes/Anthem/A_PhotoMode.xaml", buffer, size)
+       copies up to `size` bytes to `buffer` and returns the file's whole size, or 0 when it isn't
+       there. Pass a null buffer to ask its size. For editing a game file with set_file (the
+       running game's, Fast & Furious's in Fast & Furious). Any thread; it reads the disk. */
+    size_t (*read_game_file)(FH2Mod* mod, const char* zip, const char* name, void* buffer, size_t size);
+    /* Calls fn(game, user) once, on the platform's own thread, the moment the game's code is ready: before any
+       wait_for_code returns, so the hooks it makes and enables go in before the other mods' queue up (they all
+       start hooking at that moment, which can take half a second or more). For a change the game makes as it
+       starts, within a second of its code being up (its intro). From fh2mod_init; keep fn short, every mod's
+       wait_for_code waits for it. Returns 1, or 0 when the code is ready already (do it yourself then). */
+    int (*at_code_ready)(FH2Mod* mod, void (*fn)(void* game, void* user), void* user);
 } FH2ModApi;
+
+#define FH2MOD_GAME_FH2 1 /* Forza Horizon 2 (API 14) */
+#define FH2MOD_GAME_FF 2  /* Forza Horizon 2 Presents Fast & Furious (API 14) */
 
 /* Called on the game's UI thread when the player changes a row: keep it
    short (save the value, flip a flag), and don't call back into the game. */

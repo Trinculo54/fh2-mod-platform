@@ -7,14 +7,15 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 b=$root/build-test
 cases="alone told"
-[ -n "${FH2MOD_GATE_NATIVE:-}" ] && cases="other fh2 update alone told"
+[ -n "${FH2MOD_GATE_NATIVE:-}" ] && cases="other fh2 update ff alone told"
 status=0
 for c in $cases; do
     dir=$(mktemp -d)
-    mkdir -p "$dir/fh2-mods"
+    mkdir -p "$dir/fh2-mods" "$dir/fh2ff-mods"
     cp "$b/title_gate_test.exe" "$dir/azimuth.exe"
     cp "$b/d3dcompiler_47.dll" "$dir/"
     cp "$b/GateMod.dll" "$dir/fh2-mods/"
+    cp "$b/GateMod.dll" "$dir/fh2ff-mods/"
     args=()
     [ "$c" = told ] && args=(--skip-launcher)
     echo "==== $c"

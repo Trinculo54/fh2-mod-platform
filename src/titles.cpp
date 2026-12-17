@@ -1,4 +1,4 @@
-// Which game Azimuth started (platform 2.8.0).
+// Which game Azimuth started (platform 2.8.0; from 2.10.0 Fast & Furious as well as FH2).
 //
 // Azimuth 1.0.1 runs several Forza games from one launcher: Forza Horizon 2,
 // Forza Motorsport 5 and 6, and more, each set up in data\azimuth.ini as
@@ -6,8 +6,10 @@
 // before the player picks one, and every one of those games' exes is called
 // forza_durango_release_final.exe and is mapped at the same address,
 // 0x140000000. So the exe's header tells them apart (TimeDateStamp and
-// SizeOfImage, as find_game does), and once Azimuth has mapped a game that
-// isn't FH2's 24 Nov 2015 exe, the platform leaves it alone: nothing is
+// SizeOfImage, as find_game does). The platform serves two of them, FH2's
+// 24 Nov 2015 exe and Forza Horizon 2 Presents Fast & Furious's 27 Jul 2015
+// one (game.hpp), each with its own mods folder; once Azimuth has mapped any
+// other game, or the other of those two, the platform leaves it alone: nothing is
 // hooked or patched in it, game_base, wait_for_game and wait_for_code return
 // NULL, mods from before the platform aren't loaded, and nothing keeps
 // searching memory for FH2.
@@ -15,6 +17,7 @@
 // Azimuth can also be told which game to start: --skip-launcher starts the
 // one [launcher] game= names, and --game=DIR (a scripted run) the one in DIR.
 // When that's another game, no mods load at all.
+#include "game.hpp"
 #include "platform.hpp"
 #include "updates.hpp"
 
@@ -36,15 +39,13 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr uintptr_t kGamesBase = 0x140000000ull; // where Azimuth maps every game's exe
-constexpr uint32_t kTimestamp  = 0x565501EDu;    // FH2's forza_durango_release_final.exe, 24 Nov 2015
-constexpr wchar_t kFH2Title[]  = L"1a96545b";
 
 std::atomic<int> g_state{static_cast<int>(Launched::not_yet)};
 char g_name[192]; // the other game, written before g_state says so
 
 struct Header {
     uint32_t stamp = 0, size = 0;
-    bool fh2() const { return stamp == kTimestamp && size == kGameSizeOfImage; }
+    const GameInfo* supported() const { return game_by_header(stamp, size); }   // FH2 or Fast & Furious
     bool operator==(const Header&) const = default;
 };
 
@@ -155,21 +156,39 @@ std::string hex(uint32_t v) {
     return b;
 }
 
-// What a game exe that isn't FH2's 24 Nov 2015 one is, by the titles in azimuth.ini.
+// What a game exe that isn't the running game's is, by the titles in azimuth.ini.
 struct Described {
     std::string name;
-    bool fh2_title = false; // FH2's folder, with another exe in it
+    bool own_title = false; // the folder of a game the platform serves, with another exe in it
 };
 Described describe(const Header& h) {
     const std::string fingerprint = "TimeDateStamp " + hex(h.stamp) + ", SizeOfImage " + hex(h.size);
+    if (const GameInfo* g = h.supported(); g && g != &game())
+        return {std::string(g->name) + ", with mods loaded for " + game().name + " (" + fingerprint + ")"};
     for (const auto& t : titles()) {
         Header d;
         if (t.folder.empty() || !disk_header(t.folder, d) || !(d == h)) continue;
-        if (!_wcsicmp(t.id.c_str(), kFH2Title))
-            return {title_name(t) + ", but not the 24 Nov 2015 exe the mods are made for (" + fingerprint + ")", true};
+        if (const GameInfo* g = game_by_title(t.id.c_str()))
+            return {title_name(t) + ", but not " + g->exe + " the mods are made for (" + fingerprint + ")", true};
         return {title_name(t)};
     }
     return {"a game exe that isn't one of the titles in data\\azimuth.ini (" + fingerprint + ")"};
+}
+
+// The running game is the one whose header this is (FH2 until the platform knows).
+bool is_running_game(const Header& h) { return h.supported() == &game(); }
+
+// The game the platform runs for is known: `g`, Azimuth's pick or the only one set up.
+void settle(const GameInfo& g) {
+    set_game(g);
+    g_state.store(static_cast<int>(Launched::fh2), std::memory_order_release);
+}
+
+// The [launcher] game= azimuth.ini remembers (the last one picked), if the platform serves it.
+const GameInfo* last_pick() {
+    wchar_t id[32]{};
+    GetPrivateProfileStringW(L"launcher", L"game", L"", id, 32, ini_path().c_str());
+    return game_by_title(id);
 }
 
 void settle_other(const std::string& name) {
@@ -208,9 +227,9 @@ fs::path command_line_game_folder() {
     return {};
 }
 
-bool holds_fh2_exe(const fs::path& folder) {
+bool holds_game_exe(const fs::path& folder) {
     Header h;
-    return !folder.empty() && disk_header(folder, h) && h.fh2();
+    return !folder.empty() && disk_header(folder, h) && h.supported() == &game();
 }
 
 std::string other_game_on_command_line() {
@@ -220,13 +239,21 @@ std::string other_game_on_command_line() {
     std::string name, how;
     if (const fs::path dir = command_line_game_folder(); !dir.empty()) {
         Header h;
-        if (!disk_header(dir, h) || h.fh2()) return {};
+        if (!disk_header(dir, h)) return {};
+        if (const GameInfo* g = h.supported()) {
+            set_game(*g);
+            return {};
+        }
         name = describe(h).name;
         how  = "--game=" + narrow(dir.wstring());
     } else if (skip) {
         wchar_t id[32]{};
         GetPrivateProfileStringW(L"launcher", L"game", L"", id, 32, ini_path().c_str());
-        if (!id[0] || !_wcsicmp(id, kFH2Title)) return {};
+        if (!id[0]) return {};
+        if (const GameInfo* g = game_by_title(id)) {
+            set_game(*g);
+            return {};
+        }
         name = "title " + narrow(id);
         for (const auto& t : titles())
             if (!_wcsicmp(t.id.c_str(), id)) name = title_name(t);
@@ -240,11 +267,12 @@ std::string other_game_on_command_line() {
 
 std::string other_game_at(const void* p) {
     Header h;
-    if (!header_at_base(h) || h.fh2()) return {};
+    if (!header_at_base(h) || is_running_game(h)) return {};
     const auto* c    = static_cast<const char*>(p);
     const auto* base = reinterpret_cast<const char*>(kGamesBase);
     if (c < base || c >= base + h.size) return {};
-    return launched_game() == Launched::other ? std::string(g_name) : "a game that isn't Forza Horizon 2's 24 Nov 2015 exe";
+    return launched_game() == Launched::other ? std::string(g_name)
+                                              : std::string("a game that isn't ") + game().name + " (" + game().exe + ")";
 }
 
 void watch_launched_game(std::function<void()> fh2, std::function<void()> other) {
@@ -257,9 +285,9 @@ void watch_launched_game(std::function<void()> fh2, std::function<void()> other)
             if (launched_game() == Launched::other) break; // settled from the command line
             Header h;
             if (header_at_base(h)) {
-                if (h.fh2()) {
+                if (is_running_game(h)) {
                     g_state.store(static_cast<int>(Launched::fh2), std::memory_order_release);
-                    plog("game: Azimuth started Forza Horizon 2 (the 24 Nov 2015 exe the mods are made for)");
+                    plog(std::string("game: Azimuth started ") + game().name + " (" + game().exe + " the mods are made for)");
                     fh2();
                     return;
                 }
@@ -269,7 +297,7 @@ void watch_launched_game(std::function<void()> fh2, std::function<void()> other)
                 } else if (GetTickCount64() - since >= 50) {
                     const Described d = describe(h);
                     settle_other(d.name);
-                    plog("game: Azimuth started " + d.name + (d.fh2_title ? "" : ", not Forza Horizon 2") +
+                    plog("game: Azimuth started " + d.name + (d.own_title ? "" : std::string(", not ") + game().name) +
                          ". The platform and its mods leave it alone: nothing is hooked or patched in it, and "
                          "mods waiting for the game are told it isn't there");
                     break;
@@ -277,10 +305,10 @@ void watch_launched_game(std::function<void()> fh2, std::function<void()> other)
             } else {
                 seen = {};
             }
-            // FH2 mapped somewhere else (not seen so far, but find_game allows for it).
+            // The game mapped somewhere else (not seen so far, but find_game allows for it).
             if (i % 200 == 199 && find_game()) {
                 g_state.store(static_cast<int>(Launched::fh2), std::memory_order_release);
-                plog("game: Azimuth started Forza Horizon 2 (the 24 Nov 2015 exe the mods are made for)");
+                plog(std::string("game: Azimuth started ") + game().name + " (" + game().exe + " the mods are made for)");
                 fh2();
                 return;
             }
@@ -297,15 +325,15 @@ void watch_launched_game(std::function<void()> fh2, std::function<void()> other)
 // mods' DLLs were already in the process: their DllMain and fh2mod_init had run, with whatever they start outside
 // the platform (their own hooks on input or the window, threads, overlays).
 //
-// So in an Azimuth folder set up for another game besides FH2, the loader waits here for the pick:
-//  - another game: no mod is loaded this session;
-//  - FH2: the mods load now. They have to be ready before the game runs, since it reads its string tables, files
+// So in an Azimuth folder set up for more than one game, the loader waits here for the pick:
+//  - a game the platform doesn't serve: no mod is loaded this session;
+//  - FH2 or Fast & Furious (2.10.0): that game's mods load now, from its own folder (game.hpp). They have to be ready before the game runs, since it reads its string tables, files
 //    and database once as it starts, so Azimuth is held meanwhile. Its import of VirtualProtect is pointed at
 //    hold_until_ready, and the first time Azimuth makes part of the game executable, that call returns only once
 //    every fh2mod_init has. Only azimuth.exe's own import slot is changed.
 //
-// Mods load as Azimuth starts, as before, when FH2 is the only title set up, when Azimuth was told which game to
-// start (--skip-launcher, --game=), under Wine and Proton (the game isn't always mapped at 0x140000000 there), and
+// Mods load as Azimuth starts, as before, when FH2 or Fast & Furious is the only title set up, when Azimuth was told
+// which game to start (--skip-launcher, --game=), under Wine and Proton (for the game picked last time) (the game isn't always mapped at 0x140000000 there), and
 // when azimuth.exe has no VirtualProtect import to hold it by.
 namespace {
 
@@ -322,11 +350,11 @@ BOOL WINAPI hold_until_ready(LPVOID at, SIZE_T n, DWORD protect, PDWORD old) {
     if (ok && (protect & kExecutable) && launched_game() != Launched::other &&
         VirtualQuery(at, &mbi, sizeof mbi) == sizeof mbi &&
         mbi.AllocationBase == reinterpret_cast<void*>(kGamesBase) && mbi.Type != MEM_IMAGE) {
-        // A code section is in by now, so the header is whole and FH2's counts at once. Another game's is left to
-        // the loader's 50 ms rule.
+        // A code section is in by now, so the header is whole and a game the platform serves counts at once (FH2,
+        // Fast & Furious). Another game's is left to the loader's 50 ms rule.
         Header h;
-        if (launched_game() == Launched::not_yet && header_at_base(h) && h.fh2())
-            g_state.store(static_cast<int>(Launched::fh2), std::memory_order_release);
+        if (launched_game() == Launched::not_yet && header_at_base(h))
+            if (const GameInfo* g = h.supported()) settle(*g);
         if (launched_game() == Launched::fh2 && WaitForSingleObject(g_gate_ready, 0) != WAIT_OBJECT_0) {
             const bool first   = !g_gate_held.exchange(true); // Azimuth may get here on more than one thread
             const ULONGLONG t0 = GetTickCount64();
@@ -375,25 +403,44 @@ bool hold_azimuth() {
 } // namespace
 
 bool wait_for_launcher_pick(void* mods_ready) {
+    // Told which game to start (other_game_on_command_line set it): it's that one.
     for (const auto& a : arguments())
         if (!_wcsicmp(a.c_str(), L"--skip-launcher") || !_wcsnicmp(a.c_str(), L"--game=", 7)) return true;
+    const auto set_up = titles();
+    // One game set up, and it's one the platform serves: that's the game, and the mods load now.
+    if (set_up.size() == 1)
+        if (const GameInfo* g = game_by_title(set_up[0].id.c_str())) {
+            set_game(*g);
+            return true;
+        }
+    if (set_up.empty()) return true;   // no titles (Mezcal, an older Azimuth): FH2, as before
+    std::string folder = "title gate: this Azimuth folder is set up for ", ours;
     int others = 0;
-    for (const auto& t : titles())
-        if (_wcsicmp(t.id.c_str(), kFH2Title)) ++others;
-    if (!others) return true;
-    const std::string folder = "title gate: this Azimuth folder is set up for " + std::to_string(others) +
-                               (others == 1 ? " other game" : " other games") + " besides Forza Horizon 2";
+    for (const auto& t : set_up) {
+        if (const GameInfo* g = game_by_title(t.id.c_str())) ours += (ours.empty() ? "" : " and ") + std::string(g->name);
+        else ++others;
+    }
+    folder += ours.empty() ? "no game the platform serves" : ours;
+    if (others) folder += (ours.empty() ? ", but " : " and ") + std::to_string(others) + (others == 1 ? " other game" : " other games");
+    // Where the launcher's pick can't be waited for, the mods load now for the game picked last time (FH2 if it was
+    // neither), as before.
+    const auto guess = [] {
+        const GameInfo* g = last_pick();
+        set_game(g ? *g : kFH2);
+        return std::string(" for ") + game().name + (g ? ", the game picked last time" : "");
+    };
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
     if (ntdll && GetProcAddress(ntdll, "wine_get_version")) {
-        plog(folder + ". Under Wine and Proton the mods load now all the same, as before");
+        plog(folder + ". Under Wine and Proton the mods load now all the same, as before:" + guess());
         return true;
     }
     g_gate_ready = static_cast<HANDLE>(mods_ready);
     if (!hold_azimuth()) {
         plog(folder + ", but azimuth.exe has no VirtualProtect import to hold the game by: the mods load now, as "
-                      "before");
+                      "before," + guess());
         return true;
     }
+    open_early_log();
     plog(folder + ", so no mod is loaded until a game is picked");
     // As watch_launched_game: another game's header has to stay the same for 50 ms before it counts.
     Header seen;
@@ -402,19 +449,24 @@ bool wait_for_launcher_pick(void* mods_ready) {
         Header h;
         if (!header_at_base(h)) {
             seen = {};
-        } else if (h.fh2()) {
-            g_state.store(static_cast<int>(Launched::fh2), std::memory_order_release);
+        } else if (const GameInfo* g = h.supported()) {
+            settle(*g);
         } else if (!(h == seen)) {
             seen  = h;
             since = GetTickCount64();
         } else if (GetTickCount64() - since >= 50) {
             settle_other(describe(h).name);
         }
-        if (i % 200 == 199 && find_game()) g_state.store(static_cast<int>(Launched::fh2), std::memory_order_release);
+        if (i % 200 == 199 && launched_game() == Launched::not_yet)
+            for (const GameInfo* g : {&kFH2, &kFF})
+                if (find_game_image(*g)) {
+                    settle(*g);
+                    break;
+                }
         if (launched_game() == Launched::not_yet) Sleep(5);
     }
     if (launched_game() == Launched::other) return false;
-    plog("title gate: Forza Horizon 2 was picked; loading the mods");
+    plog(std::string("title gate: ") + game().name + " was picked; loading the mods from " + narrow(game().mods));
     return true;
 }
 

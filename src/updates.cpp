@@ -29,7 +29,9 @@ std::string strip_v(std::string_view v) {
     return std::string{v};
 }
 
-fs::path notices_dir(const fs::path& azimuth) { return azimuth / "fh2-mods" / "notices"; }
+std::wstring g_mods_folder = L"fh2-mods";   // set_mods_folder
+
+fs::path notices_dir(const fs::path& azimuth) { return azimuth / g_mods_folder / "notices"; }
 
 // WinHTTP, loaded from System32 on first use (see CMakeLists.txt).
 struct WinHttp {
@@ -213,7 +215,7 @@ std::vector<std::string> notice_lines(
         std::string dll, text;
         std::getline(in, dll);
         dll = trim(dll);
-        if (!dll.empty() && !fs::exists(azimuth / "fh2-mods" / widen(dll), ec)) continue; // mod removed
+        if (!dll.empty() && !fs::exists(azimuth / g_mods_folder / widen(dll), ec)) continue; // mod removed
         std::vector<std::string> lines;
         while (std::getline(in, text))
             if (!(text = trim(text)).empty()) lines.push_back(text);
@@ -278,5 +280,7 @@ std::wstring title_with_notices(
     if (below.empty()) return to_start;
     return above + L"\n" + to_start + below;
 }
+
+void set_mods_folder(const std::wstring& folder) { g_mods_folder = folder; }
 
 } // namespace fh2platform

@@ -54,7 +54,7 @@ bool read_memory(uintptr_t at, void* out, std::size_t n) { return at >= 0x10000 
 void on_type_check(FH2Context* ctx, void*) {
     if ((ctx->rax & 0xFF) == 0) return;   // it can't anyway: the game goes its own way
     const auto id         = static_cast<uint32_t>(ctx->rbx);
-    const Powertrain what = powertrain_lookup(&read_memory, g_base.load(std::memory_order_relaxed), id);
+    const Powertrain what = powertrain_lookup(&read_memory, game_at(g_base.load(std::memory_order_relaxed), kRvaCarDbCache), id);
     if (what == Powertrain::known) return;
     ctx->rax &= ~0xFFull;   // "no": the converter returns the game's empty value
     uint32_t none = kNoId;
@@ -69,8 +69,18 @@ bool code_as_expected() {
     for (std::size_t i = 0; i < kGuardCodeCheckCount; ++i) {
         const GuardCodeCheck& c = kGuardCodeChecks[i];
         uint8_t want[256];
-        const std::size_t n = guard_parse_hex(c.hex, want, sizeof want);
-        if (!n || !disk_bytes_equal(reinterpret_cast<const void*>(g_base.load() + c.rva), want, n)) {
+        std::size_t n = guard_parse_hex(c.hex, want, sizeof want);
+        const void* at = reinterpret_cast<const void*>(game_at(g_base.load(), c.rva));
+        bool same      = false;
+        if (c.rva >= kFH2CodeEnd && n == 8) {   // a vtable's slot: the running game's own pointer
+            uint64_t v = 0;
+            std::memcpy(&v, want, 8);
+            v    = game_pointer(v);
+            same = v && disk_data_equal(at, &v, 8);
+        } else {
+            same = n && disk_bytes_equal(at, want, n);
+        }
+        if (!same) {
             char b[256];
             std::snprintf(b, sizeof b, "off: game+0x%X (%s) doesn't match the exe on disk", static_cast<unsigned>(c.rva), c.what);
             log_line(g_owner.name, b);
@@ -97,9 +107,9 @@ void start_thread() {
     if (!code_as_expected()) return;
     FH2Hook* h[2] = {
         g_api->hook_instruction(&g_owner, "DriveTrainConverter: the string check (database guard)",
-                                reinterpret_cast<void*>(g_base.load() + kRvaStringCheck), &on_type_check, nullptr),
+                                reinterpret_cast<void*>(game_at(g_base.load(), kRvaStringCheck)), &on_type_check, nullptr),
         g_api->hook_instruction(&g_owner, "DriveTrainConverter: the other type's check (database guard)",
-                                reinterpret_cast<void*>(g_base.load() + kRvaOtherCheck), &on_type_check, nullptr),
+                                reinterpret_cast<void*>(game_at(g_base.load(), kRvaOtherCheck)), &on_type_check, nullptr),
     };
     bool all = h[0] && h[1];
     for (int i = 0; i < 2 && all; ++i) all = g_api->enable_hooks(&g_owner, h[i]) != 0;

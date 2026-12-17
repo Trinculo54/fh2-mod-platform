@@ -80,7 +80,7 @@ const char* game_base() { return static_cast<const char*>(find_game()); }
 bool in_game(const void* p) {
     const char* g = game_base();
     const char* c = static_cast<const char*>(p);
-    return g && c >= g && c < g + kGameSizeOfImage;
+    return g && c >= g && c < g + game().size;
 }
 
 std::string hex(uintptr_t v) {
@@ -218,7 +218,7 @@ void open_disk_image() {
         const auto* nt  = ok && dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 && dos->e_lfanew < 0x800
                               ? reinterpret_cast<const IMAGE_NT_HEADERS64*>(head + dos->e_lfanew)
                               : nullptr;
-        ok = nt && nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.SizeOfImage == kGameSizeOfImage;
+        ok = nt && nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.SizeOfImage == game().size;
         if (ok) {
             const auto* sec = IMAGE_FIRST_SECTION(nt);
             const unsigned n = nt->FileHeader.NumberOfSections;
@@ -290,9 +290,9 @@ int matches_disk(const void* p, std::size_t n, bool pointer) {
             uint64_t want = 0, have = 0;
             std::memcpy(&want, disk, 8);
             std::memcpy(&have, p, 8);
-            if (want < g_disk.image_base || want >= g_disk.image_base + kGameSizeOfImage) return -1;
+            if (want < g_disk.image_base || want >= g_disk.image_base + game().size) return -1;
             const uint64_t mapped = reinterpret_cast<uint64_t>(base);
-            return same_pointer(want, have, g_disk.image_base, mapped, kGameSizeOfImage) ? 1 : 0;
+            return same_pointer(want, have, g_disk.image_base, mapped, game().size) ? 1 : 0;
         }
         if (reinterpret_cast<uint64_t>(base) != g_disk.image_base) return -1; // relocated code differs anyway
         return std::memcmp(disk, p, n) == 0 ? 1 : 0;
@@ -391,6 +391,43 @@ std::atomic<bool> g_code_ready{false};
 // returns, so they go in before the mods' hooks queue up. Their hooks pass the code-ready check on that thread only.
 std::atomic<void (*)(void*)> g_early_fn{nullptr};
 thread_local bool t_early = false;
+// Mods' (at_code_ready): called there too, after the platform's, in the order they asked.
+struct EarlyCall {
+    FH2Mod* mod;
+    void (*fn)(void* game, void* user);
+    void* user;
+};
+std::mutex g_early_mu;
+std::vector<EarlyCall> g_early_calls;
+bool g_early_done = false;   // under g_early_mu: the code is ready, so it's too late to ask
+
+// One mod's at_code_ready fn, guarded: a crash in it is that mod's alone, and the others' still run. 0, or the
+// exception's code. (No objects with destructors in here: __try.)
+DWORD call_early_guarded(void (*fn)(void*, void*), void* game, void* user) {
+    DWORD code = 0;
+    __try {
+        fn(game, user);
+    } __except (code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return code;
+}
+
+// Every mod's wait_for_code waits for these, so the log says who ran, for how long, and whose crashed.
+void run_early_calls(const std::vector<EarlyCall>& calls, void* game) {
+    for (const EarlyCall& c : calls) {
+        const ULONGLONG start = GetTickCount64();
+        const DWORD code      = call_early_guarded(c.fn, game, c.user);
+        const std::string ms  = std::to_string(GetTickCount64() - start) + " ms";
+        if (!code) {
+            log_line(c.mod->name, "at_code_ready: ran in " + ms);
+            continue;
+        }
+        char hex[16];
+        std::snprintf(hex, sizeof hex, "0x%08lX", static_cast<unsigned long>(code));
+        log_line(c.mod->name, "at_code_ready: crashed after " + ms + " (exception " + hex +
+                                  "); the platform carried on, with the other mods' and the game");
+    }
+}
 
 FILETIME process_start() {
     FILETIME c{}, e{}, k{}, u{};
@@ -508,11 +545,16 @@ void watch_for_code() {
         }
         wait_for_executable_code();
         plog("hooks: game code is ready (" + why + ")");
-        if (auto* early = g_early_fn.load()) {
-            t_early = true;
-            early(find_game());
-            t_early = false;
+        std::vector<EarlyCall> calls;
+        {
+            std::scoped_lock lk{g_early_mu};
+            g_early_done = true;
+            calls.swap(g_early_calls);
         }
+        t_early = true;
+        if (auto* early = g_early_fn.load()) early(find_game());
+        run_early_calls(calls, find_game());
+        t_early = false;
         g_code_ready.store(true, std::memory_order_release);
     }).detach();
 }
@@ -524,6 +566,7 @@ struct Record {
     char text[160]; // "WheresMyBuddy: pointer game+0x2D44F30 (ChampionshipDrivatarsState::Serialize)"
     uintptr_t tramp;
     uintptr_t code_lo, code_hi; // an instruction hook's stub (saving registers, the moved instructions)
+    uintptr_t patch_lo, patch_hi; // the game's bytes it writes over (the jump in, or a patch's bytes)
     volatile LONG enabled;
 };
 constexpr int kMaxRecords = 256;
@@ -555,6 +598,7 @@ bool g_minhook = false;
 } // namespace
 
 bool extra_options_expected() {
+    if (game_is_ff()) return false;   // FH2's alone (extra_options_module)
     // Worked out once, so every part of the platform goes by the same answer.
     static const bool expected = [] {
         bool unsure = false;
@@ -567,6 +611,9 @@ bool extra_options_expected() {
 bool extra_options_log_is_new() { return read_new_extra_options_log(azimuth_dir(), nullptr); }
 
 void* extra_options_module() {
+    // Extra Options is made for FH2 alone: in Fast & Furious it's loaded (it's Azimuth's winmm.dll) but never starts,
+    // so the platform goes as without it there.
+    if (game_is_ff()) return nullptr;
     // Once found it stays: nothing unloads it.
     static std::atomic<HMODULE> found{nullptr};
     HMODULE w = found.load(std::memory_order_acquire);
@@ -771,12 +818,52 @@ bool check_bytes(FH2Mod* m, const char* what, char* lo, char* hi, bool pointer) 
     return true;
 }
 
-bool common_checks(FH2Mod* m, const char* what, void* at, void* detour, void** original) {
+// Fast & Furious (platform 2.10.0): the DLLs that asked which game runs (api->game or game_offset, API 14).
+std::mutex g_asked_mu;
+std::vector<HMODULE> g_asked;
+
+HMODULE module_of(const void* p) {
+    HMODULE h = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       static_cast<LPCWSTR>(p), &h);
+    return h;
+}
+
+// In Fast & Furious, a mod's DLL that never asked which game runs was made for FH2: its addresses are FH2's, and
+// at them Fast & Furious has other code (a hook there lands mid-instruction and crashes the game). So the game's
+// code and data are left alone for it: its hooks and patches there are refused, as when the bytes aren't as
+// expected, and its other features still work. `caller` is the return address into the mod.
+bool made_for_fh2(FH2Mod* m, const char* make, const char* what, const void* at, const void* caller) {
+    if (!game_is_ff() || !in_game(at)) return false;
+    const HMODULE h = module_of(caller);
+    // null: JIT code (a hosted .NET mod calling the API directly), which counts as one caller.
+    if (h && h == module_of(reinterpret_cast<const void*>(&made_for_fh2))) return false;
+    bool first = false;
+    {
+        static std::vector<FH2Mod*> told;
+        std::scoped_lock lk{g_asked_mu};
+        if (std::find(g_asked.begin(), g_asked.end(), h) != g_asked.end()) return false;
+        if (std::find(told.begin(), told.end(), m) == told.end()) {
+            told.push_back(m);
+            first = true;
+        }
+    }
+    if (first)
+        log_line(m->name, "made for Forza Horizon 2: it never asked which game runs (api->game, API 14), so its "
+                          "addresses are Forza Horizon 2's, where Fast & Furious has other code. The platform leaves "
+                          "Fast & Furious's code alone for it: what it changes in the game stays off, its MODS rows, "
+                          "pages and other platform features work");
+    log_line(m->name, std::string("can't ") + make + " " + what + ": made for Forza Horizon 2");
+    return true;
+}
+
+bool common_checks(FH2Mod* m, const char* what, void* at, void* detour, void** original, const void* caller) {
     if (!m) return false;
     if (!at || !detour || !original) {
         log_line(m->name, std::string("can't hook ") + what + ": null address, detour or original");
         return false;
     }
+    if (made_for_fh2(m, "hook", what, at, caller)) return false;
     if (const std::string other = other_game_at(at); !other.empty()) {
         log_line(m->name, std::string("can't hook ") + what + ": it's in " + other +
                               ", which the platform leaves alone (it only changes Forza Horizon 2's 24 Nov 2015 exe)");
@@ -820,6 +907,11 @@ FH2Hook* add_hook(FH2Mod* m, const char* name, Site* s, void* detour, void** ori
         r.tramp   = s->kind == kFunction ? reinterpret_cast<uintptr_t>(s->original) : 0;
         r.code_lo = reinterpret_cast<uintptr_t>(s->thunk);
         r.code_hi = r.code_lo + s->thunk_size;
+        // MinHook's and the call's jump: 5 bytes; an instruction hook's jump and a patch: [lo, hi).
+        r.patch_lo = s->kind == kPointer ? 0 : reinterpret_cast<uintptr_t>(s->at);
+        r.patch_hi = s->kind == kFunction || s->kind == kCall ? r.patch_lo + 5
+                     : s->kind == kPointer                    ? 0
+                                                              : reinterpret_cast<uintptr_t>(s->hi);
         r.enabled = 0;
         raw->record = g_nrecords;
         InterlockedIncrement(&g_nrecords);
@@ -1145,7 +1237,7 @@ void settle(const void* code) {
 
 FH2Hook* api_hook_function(FH2Mod* m, const char* name, void* target, void* detour, void** original) {
     const std::string what = "function " + where(target) + (name ? std::string(" (") + name + ")" : "");
-    if (!common_checks(m, what.c_str(), target, detour, original)) return nullptr;
+    if (!common_checks(m, what.c_str(), target, detour, original, __builtin_return_address(0))) return nullptr;
     settle(target);
     std::scoped_lock lk{g_mu};
     if (!executable(target)) {
@@ -1188,7 +1280,7 @@ FH2Hook* api_hook_function(FH2Mod* m, const char* name, void* target, void* deto
 
 FH2Hook* api_hook_call(FH2Mod* m, const char* name, void* call_site, void* detour, void** original) {
     const std::string what = "call " + where(call_site) + (name ? std::string(" (") + name + ")" : "");
-    if (!common_checks(m, what.c_str(), call_site, detour, original)) return nullptr;
+    if (!common_checks(m, what.c_str(), call_site, detour, original, __builtin_return_address(0))) return nullptr;
     settle(call_site);
     std::scoped_lock lk{g_mu};
     auto* at = static_cast<char*>(call_site);
@@ -1216,7 +1308,7 @@ FH2Hook* api_hook_call(FH2Mod* m, const char* name, void* call_site, void* detou
 
 FH2Hook* api_hook_pointer(FH2Mod* m, const char* name, void** slot, void* detour, void** original) {
     const std::string what = "pointer " + where(slot) + (name ? std::string(" (") + name + ")" : "");
-    if (!common_checks(m, what.c_str(), slot, detour, original)) return nullptr;
+    if (!common_checks(m, what.c_str(), slot, detour, original, __builtin_return_address(0))) return nullptr;
     if (readable(slot, 8) && !(reinterpret_cast<uintptr_t>(slot) & 7)) settle(*slot);
     std::scoped_lock lk{g_mu};
     auto* at = reinterpret_cast<char*>(slot);
@@ -1253,6 +1345,7 @@ FH2Hook* api_patch_bytes(FH2Mod* m, const char* name, void* at, const void* expe
         log_line(m->name, "can't make " + what + ": it needs an address, 1 to 32 bytes and the bytes themselves");
         return nullptr;
     }
+    if (made_for_fh2(m, "make", what.c_str(), at, __builtin_return_address(0))) return nullptr;
     if (const std::string other = other_game_at(at); !other.empty()) {
         log_line(m->name, "can't make " + what + ": it's in " + other +
                               ", which the platform leaves alone (it only changes Forza Horizon 2's 24 Nov 2015 exe)");
@@ -1366,7 +1459,7 @@ constexpr uint8_t kUnwChain = 4;
 
 // The image (the game, or a loaded DLL) that `p` is in: its base and size, or null.
 const char* image_of(const void* p, uint32_t* size) {
-    if (in_game(p)) return *size = kGameSizeOfImage, game_base();
+    if (in_game(p)) return *size = game().size, game_base();
     HMODULE m = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             static_cast<LPCWSTR>(p), &m))
@@ -1746,7 +1839,7 @@ bool build_thunk(Site* s, const std::vector<Insn>& insns, const char* base, uint
 FH2Hook* api_hook_instruction(FH2Mod* m, const char* name, void* at, FH2InstructionFn fn, void* user) {
     const std::string what = "instruction " + where(at) + (name ? std::string(" (") + name + ")" : "");
     void* dummy = nullptr;
-    if (!common_checks(m, what.c_str(), at, reinterpret_cast<void*>(fn), &dummy)) return nullptr;
+    if (!common_checks(m, what.c_str(), at, reinterpret_cast<void*>(fn), &dummy, __builtin_return_address(0))) return nullptr;
     uint32_t image_size = 0;
     const char* image   = image_of(at, &image_size);
     if (!image) {
@@ -1797,6 +1890,21 @@ void* api_wait_for_code(uint32_t timeout_ms) {
 
 void set_early_hooks(void (*fn)(void* game)) { g_early_fn.store(fn); }
 
+int api_at_code_ready(FH2Mod* m, void (*fn)(void* game, void* user), void* user) {
+    if (!m || !fn) return 0;
+    bool taken = false;
+    {
+        std::scoped_lock lk{g_early_mu};
+        if (!g_early_done) {
+            g_early_calls.push_back({m, fn, user});
+            taken = true;
+        }
+    }
+    log_line(m->name, taken ? "at_code_ready: will run as the game's code is ready, before any wait_for_code returns"
+                            : "at_code_ready: the game's code is ready already, so it wasn't taken (do it yourself now)");
+    return taken ? 1 : 0;
+}
+
 bool hooks_locked(const std::function<bool()>& f) {
     std::scoped_lock lk{g_mu};
     return f();
@@ -1805,8 +1913,10 @@ bool hooks_locked(const std::function<bool()>& f) {
 // The HUD layer's code checks (hud_layer.cpp): whether the exe on disk holds `expect` at game address p,
 // n <= 256 bytes. Only the file's raw bytes are read, never memory, so a patch another mod made in
 // memory can't make a check pass or fail.
-bool disk_bytes_equal(const void* p, const void* expect, std::size_t n) {
-    if (!p || !expect || n == 0 || n > 256) return false;
+namespace {
+// The n bytes of the exe on disk at game address p, or false.
+bool read_disk(const void* p, unsigned char* disk, std::size_t n) {
+    if (!p || n == 0 || n > 256) return false;
     {
         std::scoped_lock lk{g_mu};
         open_disk_image();
@@ -1816,16 +1926,25 @@ bool disk_bytes_equal(const void* p, const void* expect, std::size_t n) {
     const auto rva = static_cast<uint32_t>(static_cast<const char*>(p) - base);
     for (const auto& s : g_disk.sections) {
         if (rva < s.VirtualAddress || rva + n > s.VirtualAddress + s.SizeOfRawData) continue;
-        unsigned char disk[256];
         OVERLAPPED ov{};
         const uint64_t off = s.PointerToRawData + (rva - s.VirtualAddress);
         ov.Offset          = static_cast<DWORD>(off);
         ov.OffsetHigh      = static_cast<DWORD>(off >> 32);
         DWORD got          = 0;
-        if (!ReadFile(g_disk.file, disk, static_cast<DWORD>(n), &got, &ov) || got != n) return false;
-        return std::memcmp(disk, expect, n) == 0;
+        return ReadFile(g_disk.file, disk, static_cast<DWORD>(n), &got, &ov) && got == n;
     }
     return false;
+}
+} // namespace
+
+bool disk_bytes_equal(const void* p, const void* expect, std::size_t n) {
+    unsigned char disk[256];
+    return expect && read_disk(p, disk, n) && game_code_like(disk, expect, n);
+}
+
+bool disk_data_equal(const void* p, const void* expect, std::size_t n) {
+    unsigned char disk[256];
+    return expect && read_disk(p, disk, n) && std::memcmp(disk, expect, n) == 0;
 }
 
 // Whether the exe on disk could be opened for those checks, so the HUD layer can say it couldn't be read
@@ -1848,6 +1967,20 @@ void fill_hook_api(FH2ModApi& api) {
     api.hook_instruction = api_hook_instruction;
 }
 
+void note_asked_game(const void* caller) {
+    const HMODULE h = module_of(caller);
+    std::scoped_lock lk{g_asked_mu};
+    if (std::find(g_asked.begin(), g_asked.end(), h) == g_asked.end()) g_asked.push_back(h);
+}
+
+// A function hook made through the platform starts at `p` (the code checks of a function another mod hooked first).
+bool function_hooked_at(const void* p) {
+    std::scoped_lock lk{g_mu};
+    for (const auto& s : g_sites)
+        if (s->kind == kFunction && s->at == p) return true;
+    return false;
+}
+
 // For crash reports: which hook's trampoline or stub `p` is in.
 bool hook_at(const void* p, char* out, std::size_t n) {
     const auto a  = reinterpret_cast<uintptr_t>(p);
@@ -1860,6 +1993,16 @@ bool hook_at(const void* p, char* out, std::size_t n) {
     for (LONG i = 0; i < nr && i < kMaxRecords; ++i)
         if (g_records[i].code_lo && a >= g_records[i].code_lo && a < g_records[i].code_hi) {
             std::snprintf(out, n, "the stub of %s (saving registers, or the instructions it moved)", g_records[i].text);
+            return true;
+        }
+    // Inside the bytes a hook wrote over, but not at their start: the game jumped into the middle of them, so
+    // that address isn't the start of the code the mod meant (often a mod made for another exe).
+    for (LONG i = 0; i < nr && i < kMaxRecords; ++i)
+        if (g_records[i].enabled && a > g_records[i].patch_lo && a < g_records[i].patch_hi) {
+            std::snprintf(out, n,
+                          "the middle of the bytes %s wrote over: the game's own code jumped there, so that's "
+                          "not where the code the mod meant to change starts in this exe",
+                          g_records[i].text);
             return true;
         }
     for (int i = 0; i < g_nblocks; ++i)

@@ -472,11 +472,12 @@ std::vector<char> edit_lsb2(const std::vector<char>& t,
     return out;
 }
 
-fs::path find_game_mount(const fs::path& azimuth_dir, const fs::path& command_line_folder) {
+fs::path find_game_mount(const fs::path& azimuth_dir, const fs::path& command_line_folder, const wchar_t* title) {
     std::error_code ec;
     const auto ini = (azimuth_dir / "data" / "azimuth.ini").wstring();
     wchar_t folder[MAX_PATH]{};
-    GetPrivateProfileStringW(L"title-1a96545b", L"folder", L"", folder, MAX_PATH, ini.c_str());
+    const bool fh2 = !_wcsicmp(title, L"1a96545b");
+    GetPrivateProfileStringW((std::wstring(L"title-") + title).c_str(), L"folder", L"", folder, MAX_PATH, ini.c_str());
     std::vector<fs::path> candidates;
     if (!command_line_folder.empty()) { // azimuth.exe --game=DIR: that's the game it starts
         candidates.push_back(command_line_folder / "Mount");
@@ -488,8 +489,10 @@ fs::path find_game_mount(const fs::path& azimuth_dir, const fs::path& command_li
         candidates.push_back(f / "Mount");
         candidates.push_back(f);
     }
-    candidates.push_back(azimuth_dir / "FH2" / "Mount");
-    candidates.push_back(azimuth_dir); // Mezcal: next to the game exe
+    if (fh2) {
+        candidates.push_back(azimuth_dir / "FH2" / "Mount");
+        candidates.push_back(azimuth_dir); // Mezcal: next to the game exe
+    }
     for (const auto& m : candidates)
         if (fs::exists(m / "media" / "Stripped" / "StringTables", ec)) return m;
     return {};

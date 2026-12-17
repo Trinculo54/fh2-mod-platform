@@ -10,12 +10,12 @@ b=$root/build-test
 exe=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 other=
 [ -n "${2:-}" ] && other=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-phases="plain eo eo-hidden eo-packs eo-packs-slow eo-packs-refused eo-packs-late eo-packs-changed spacers wine-builtin changed-code crash"
+phases="plain eo eo-hidden eo-packs eo-packs-slow eo-packs-refused eo-packs-late eo-packs-changed spacers wine-builtin changed-code crash ff"
 [ -n "$other" ] && phases="$phases other-game skip-launcher"
 status=0
 for phase in $phases; do
     dir=$(mktemp -d)
-    mkdir -p "$dir/fh2-mods" "$dir/FH2/Mount/media/Stripped/StringTables"
+    mkdir -p "$dir/fh2-mods" "$dir/FH2/Mount/media/Stripped/StringTables" "$dir/fh2ff-mods"
     cp "$b/hook_test.exe" "$dir/azimuth.exe"
     cp "$b/d3dcompiler_47.dll" "$dir/"
     # The car packs with Extra Options phases have no mods: only what the platform does to the game's file lookup.
@@ -24,6 +24,10 @@ for phase in $phases; do
     case $phase in
     eo-packs-slow) cp "$b/GateMod.dll" "$dir/fh2-mods/" ;;
     eo-packs* | spacers) ;;
+    # Fast & Furious (the game mapped is FH2's with its header): a mod that asks which game runs, and one that doesn't
+    ff) cp "$b/AskMod.dll" "$b/OldMod.dll" "$dir/fh2ff-mods/"
+        mkdir -p "$dir/data"
+        printf '[launcher]\r\ngame=5a9771a4\r\n[title-5a9771a4]\r\nfolder=FF\r\nname=Forza Horizon 2 Presents Fast & Furious\r\n' > "$dir/data/azimuth.ini" ;;
     *) cp "$b/HookMod.dll" "$b/Legacy.dll" "$dir/fh2-mods/" ;;
     esac
     ln -s "$exe" "$dir/FH2/Mount/forza_durango_release_final.exe"

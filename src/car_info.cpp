@@ -7,6 +7,7 @@
 // game's own accessor game+0xF62280 reads it); its Id is its CarInit's model, car+0x118 (the car's CarInit at +0x110,
 // its model at +8), which the game hands its car loading as the car's model (game+0xF687AD). The Dummy mod read the
 // same field in game on 13 Dec 2026 ("your car is model 3045", a pack car). The hook only reads.
+#include "game.hpp"
 #include "car_info.hpp"
 
 #include "platform.hpp"
@@ -69,32 +70,38 @@ void start_thread() {
         return;
     }
     const auto at = reinterpret_cast<uintptr_t>(base);
-    const uint64_t update_fn = 0x140000000ull + 0x2A9400;
+    // In Fast & Furious, at its own offsets for FH2's (game.hpp), when it has them all.
+    if (!game_rvas({kRvaUpdateAt, kRvaVtable, kRvaVtableUpdate, kRvaKind, kRvaModelUse})) {
+        log_line(g_owner.name, std::string("the player's car's code has no counterpart in ") + game().name + "; " + off);
+        return;
+    }
+    const uint64_t update_fn = game_pointer(0x140000000ull + 0x2A9400);   // the slot's value, as the running game has it
     struct Check {
         uintptr_t rva;
         const char* what;
         const void* bytes;
         std::size_t n;
+        bool data;   // a vtable slot: compared as it is (disk_data_equal), not as code
     };
     static const uint8_t site[]  = {0x48, 0x83, 0xBB, 0x80, 0x4F, 0x00, 0x00, 0x00};
     static const uint8_t kind[]  = {0x8B, 0x81, 0x08, 0x4D, 0x00, 0x00, 0xC3};
     static const uint8_t model[] = {0x44, 0x8B, 0x86, 0x18, 0x01, 0x00, 0x00};
     const Check checks[] = {
-        {kRvaUpdateAt, "ForzaCar's update, where rbx is the car", site, sizeof site},
-        {kRvaVtableUpdate, "ForzaCar's vtable slot 0x80", &update_fn, sizeof update_fn},
-        {kRvaKind, "ForzaCar's kind (car+0x4D08)", kind, sizeof kind},
-        {kRvaModelUse, "the car's model handed to its loading (car+0x118)", model, sizeof model},
+        {kRvaUpdateAt, "ForzaCar's update, where rbx is the car", site, sizeof site, false},
+        {kRvaVtableUpdate, "ForzaCar's vtable slot 0x80", &update_fn, sizeof update_fn, true},
+        {kRvaKind, "ForzaCar's kind (car+0x4D08)", kind, sizeof kind, false},
+        {kRvaModelUse, "the car's model handed to its loading (car+0x118)", model, sizeof model, false},
     };
     for (const Check& c : checks)
-        if (!disk_bytes_equal(reinterpret_cast<const void*>(at + c.rva), c.bytes, c.n)) {
+        if (!(c.data ? disk_data_equal : disk_bytes_equal)(reinterpret_cast<const void*>(game_at(at, c.rva)), c.bytes, c.n)) {
             char b[256];
             std::snprintf(b, sizeof b, "game+0x%X (%s) doesn't match the exe on disk; ", static_cast<unsigned>(c.rva), c.what);
             log_line(g_owner.name, b + std::string(off));
             return;
         }
-    g_vtable = at + kRvaVtable;
+    g_vtable = game_at(at, kRvaVtable);
     FH2Hook* h = g_api->hook_instruction(&g_owner, "ForzaCar's update (the player's car, for player_car_id)",
-                                         reinterpret_cast<void*>(at + kRvaUpdateAt), &on_update, nullptr);
+                                         reinterpret_cast<void*>(game_at(at, kRvaUpdateAt)), &on_update, nullptr);
     if (!h || !g_api->enable_hooks(&g_owner, h)) {
         if (h) g_api->disable_hooks(&g_owner, h);
         log_line(g_owner.name, std::string("the player's car's hook couldn't go in (see the line above); ") + off);

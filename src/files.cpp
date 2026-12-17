@@ -6,6 +6,7 @@
 // wrote the first two only, and reads the rest as part of the mod's name), so
 // ones no mod replaces any more (a mod was removed, or a feature turned off)
 // get deleted from wherever they were written.
+#include "game.hpp"
 #include "platform.hpp"
 #include "updates.hpp"
 #include "xaml_safety.hpp"
@@ -28,7 +29,7 @@ namespace {
 std::recursive_mutex g_files_mu;
 std::map<std::wstring, FH2Mod*> g_owner; // lower-case relative path -> mod
 
-fs::path files_manifest() { return azimuth_dir() / "fh2-mods" / "platform-files.txt"; }
+fs::path files_manifest() { return mods_dir() / "platform-files.txt"; }
 
 std::wstring lower_w(std::wstring s) {
     for (auto& c : s)
@@ -141,7 +142,7 @@ DWORD remove_copies(const std::wstring& rel, unsigned roots) {
 
 std::string shown(const std::wstring& rel) { return "media\\" + narrow(rel); }
 
-fs::path old_overrides() { return azimuth_dir() / "fh2-mods" / "platform-old-overrides"; }
+fs::path old_overrides() { return mods_dir() / "platform-old-overrides"; }
 
 } // namespace
 

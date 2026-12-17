@@ -37,6 +37,7 @@
 #include "car_ids.hpp"
 #include "car_info.hpp"
 #include "db_guards.hpp"
+#include "game.hpp"
 #include "platform.hpp"
 #include "spacers.hpp"
 #include "text.hpp"
@@ -99,7 +100,7 @@ struct Files {
 };
 
 Files files() {
-    const fs::path m = game_mount(), mods = azimuth_dir() / "fh2-mods", ml = azimuth_dir() / "FH2ML" / "cache";
+    const fs::path m = game_mount(), mods = mods_dir(), ml = azimuth_dir() / "FH2ML" / "cache";
     // With Extra Options and car packs to read, this folder's own database is eo-media's (car_packs.cpp), with a record
     // of its own, so sessions with and without Extra Options don't build each other's again.
     const bool eo        = eo_packs();
@@ -1349,7 +1350,7 @@ void check_recorded_cars(const Files& f) {
         sqlite3_close(db);
     }
     // The first session a car goes missing, the saves are copied before the game reads them.
-    const fs::path state = azimuth_dir() / "fh2-mods" / "platform-cars-missing.txt";
+    const fs::path state = mods_dir() / "platform-cars-missing.txt";
     const std::vector<std::string> before = read_lines(state);
     std::string fresh;
     for (const auto& m : missing)
