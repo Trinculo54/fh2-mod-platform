@@ -327,11 +327,19 @@ const std::vector<std::string>& platform_lines() {   // under g_mu
     return g_platform_lines;
 }
 
+HANDLE g_mods_ready = nullptr;   // set once every fh2mod_init has returned
+DWORD g_loader_thread = 0;
+
 // Rebuilds every dirty table from all mods' edits (later registrations win
 // on the same key), and Main.str's "TO START" from the notices.
 void apply_all() {
     std::scoped_lock lk{g_mu};
     if (g_game.empty() || g_dirty.empty()) return;
+    // While the mods are starting, only the loader writes: a write from another thread (an update check's, a mod's
+    // own) would hold g_mu, and with it the loader and the title gate, for as long as its reads of the game's tables
+    // take, and a mod's file hook can hold each of those for seconds until the game's code is ready. Its tables stay
+    // dirty for the loader's first write, or the one it makes once the mods are ready (load_mods).
+    if (GetCurrentThreadId() != g_loader_thread && WaitForSingleObject(g_mods_ready, 0) != WAIT_OBJECT_0) return;
     std::set<std::string> written = read_manifest();
     for (const auto& table : g_dirty) {
         std::map<uint16_t, std::wstring> keys;
@@ -872,8 +880,6 @@ struct Interface {
     const void* iface;
 };
 std::map<std::string, Interface> g_interfaces;
-HANDLE g_mods_ready = nullptr;   // set once every fh2mod_init has returned
-DWORD g_loader_thread = 0;
 
 void api_publish_interface(FH2Mod* m, const char* name, uint32_t version, const void* iface) {
     if (!m || !name || !*name) return;
@@ -1639,6 +1645,7 @@ DWORD WINAPI load_mods(LPVOID) {
     start_save_snapshot();
     write_session_status();
     SetEvent(g_mods_ready);
+    apply_all();   // what other threads left dirty while the mods were starting (apply_all)
 
     // Tables written last time that no mod has edited by now are leftovers
     // (a mod removed, or a feature turned off): clean them up. Wait a little
