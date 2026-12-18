@@ -50,7 +50,19 @@ int main() {
     check(car_key(hand) == "pack:bmw_m6_20", "a pack car with no source: pack:<media>");
     CarInfoRow mod = pack_car();
     mod.game = "fh6", mod.source = "SomeFH6Mod";
-    check(car_key(mod) == "fh6:bmw_m2comp_20", "an FH6 mod's car keeps fh6:<source media>, whatever its source");
+    check(car_key(mod) == "mod:bmw_m6_20", "an FH6 mod's car: mod:<its own media>, not the car it replaces");
+    mod.source = "mod";
+    check(car_key(mod) == "mod:bmw_m6_20", "source = mod (the importer's FH6 mod car)");
+    mod.game = "fh5", mod.source = "fh5 mod";
+    check(car_key(mod) == "mod:bmw_m6_20", "source = fh5 mod (an FH5 mod's car)");
+    mod.source = "BMW_M5_12";
+    check(car_key(mod) == "mod:bmw_m6_20", "source = a media name (packs made before 2.9.4)");
+    CarInfoRow fh6 = pack_car();
+    fh6.source = "fh6";
+    check(car_key(fh6) == "fh6:bmw_m2comp_20", "source = fh6 is the game, not a mod");
+    check(!pack_source_is_mod("") && !pack_source_is_mod(" FM ") && !pack_source_is_mod("fh5") &&
+              pack_source_is_mod("fm mod") && pack_source_is_mod("Cool Mod"),
+          "a mod is any word that isn't a game's code");
 
     // answers
     FH2CarInfo info{};

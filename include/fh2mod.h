@@ -1297,15 +1297,17 @@ struct FH2CarInfo {
     int32_t base_id;        /* a pack car's base car (pack.ini base) as FH2 numbers it, or 0 */
     int32_t reserved;
     /* The same car on every install, to keep or share in place of its Id: "fh2:<media>" for
-       one of the game's cars; for a pack car, "<game>:<source media>" when its pack.ini names
-       the car it was made from ("fh6:bmw_m2comp_20", "fh5:...", "fm:..."), else
-       "pack:<media>". Lower case. */
+       one of the game's cars; for a pack car, "mod:<media>" when it was made from a mod's car
+       (its pack.ini source names a mod), "<game>:<source media>" when its pack.ini names the
+       car it was made from ("fh6:bmw_m2comp_20", "fh5:...", "fm:..."), else "pack:<media>".
+       Lower case. */
     char key[96];
     char media[64];         /* Data_Car's MediaName: the car's zip under media\cars */
     char pack[64];          /* a pack car's folder in fh2-cars */
     char game[16];          /* where a pack car came from: "fh6", "fh5", "fm", or "" (made by
                                hand); "fh2" for the game's own cars */
-    char source[64];        /* a pack car's pack.ini source as written (an FH6 mod's name, say) */
+    char source[64];        /* a pack car's pack.ini source as written ("fh5", "fh5 mod", an FH6
+                               mod's name) */
     char source_media[64];  /* the media name it has in that game (pack.ini fh6) */
     char base[64];          /* the FH2 car it was built on (pack.ini base) */
     char name[128];         /* a pack car's pack.ini name, as the MODS tab shows it */

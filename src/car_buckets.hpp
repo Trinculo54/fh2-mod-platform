@@ -63,9 +63,9 @@ struct GameBucket {
 };
 inline constexpr GameBucket kGameBuckets[] = {
     {"fh6", 0xFF01, "Forza Horizon 6"}, {"fh5", 0xFF02, "Forza Horizon 5"}, {"fm", 0xFF03, "Forza Motorsport"}};
-// A pack car's game from its pack.ini [car] section: source= fh5 or fm (the importer writes it for those games' cars),
-// else "fh6" when it has fh6= (an FH6 car, made before source= was written, or an FH6 mod's, whose source= is the mod's
-// name), else "" (a pack made by hand).
+// A pack car's game from its pack.ini [car] section: source='s first word fh5 or fm (the importer writes it for those
+// games' cars, and "fh5 <mod>" for an FH5 mod's), else "fh6" when it has fh6= (an FH6 car, made before source= was
+// written, or an FH6 mod's, whose source= is the mod's name), else "" (a pack made by hand).
 std::string pack_car_game(const std::string& source, bool has_fh6);
 
 // On `db`, once every pack's and mod's SQL has run: Modded, PlatformCarBuckets, and in it each car whose MediaName is in

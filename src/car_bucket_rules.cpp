@@ -10,8 +10,12 @@
 namespace fh2platform {
 
 std::string pack_car_game(const std::string& source, bool has_fh6) {
+    // its first word: the importer writes "fh5 <mod>" for an FH5 mod's car
+    std::size_t a = 0;
+    while (a < source.size() && std::isspace(static_cast<unsigned char>(source[a]))) ++a;
     std::string s;
-    for (char c : source) s += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (; a < source.size() && !std::isspace(static_cast<unsigned char>(source[a])); ++a)
+        s += static_cast<char>(std::tolower(static_cast<unsigned char>(source[a])));
     if (s == "fh5" || s == "fm") return s;
     return has_fh6 ? "fh6" : "";
 }

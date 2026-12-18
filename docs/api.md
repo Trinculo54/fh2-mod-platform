@@ -1312,11 +1312,11 @@ A car pack's car gets an Id from 3000 to 8999, the one its `pack.ini` asks for w
 | `from_pack` | 1 for a car pack's car. |
 | `source_id` | A pack car's Id in the game it came from (its `pack.ini` `source_id`), else 0. |
 | `base_id` | The Id of the FH2 car a pack car was built on (its `base`), else 0. |
-| `key` | The car's key: `fh2:<media name>` for one of the game's cars; for a pack's, `<game>:<media name there>` when its `pack.ini` names the car it was made from (`fh6:bmw_m2comp_20`, `fh5:acu_nsx_16`, `fm:acu_6_arx05_20`), else `pack:<media name>`. Lower case. Two packs that convert the same car give it the same key. |
+| `key` | The car's key: `fh2:<media name>` for one of the game's cars. For a pack's: `mod:<media name>` when it was made from a mod's car (its `source` names a mod: `mod`, `fh5 mod`, a mod's name), since a mod's car isn't the car it replaces (`mod:bmw_750il`); else `<game>:<media name there>` when its `pack.ini` names the car it was made from (`fh6:bmw_m2comp_20`, `fh5:acu_nsx_16`, `fm:acu_6_arx05_20`); else `pack:<media name>`. Lower case. Two packs that convert the same game car give it the same key. |
 | `media` | The car's `Data_Car.MediaName`. |
 | `pack` | A pack car's folder in `fh2-cars`. |
 | `game` | Where a pack car came from: `fh6`, `fh5`, `fm`, or `""` for a pack made by hand; `fh2` for the game's own cars. |
-| `source` | A pack car's `source` as its `pack.ini` has it (an FH6 mod's name, say). |
+| `source` | A pack car's `source` as its `pack.ini` has it (`fh5`, `fh5 mod`, an FH6 mod's name). |
 | `source_media` | Its media name in the game it came from (`pack.ini`'s `fh6`). |
 | `base` | The media name of the FH2 car it was built on. |
 | `name` | A pack car's name, as the MODS tab shows it. |

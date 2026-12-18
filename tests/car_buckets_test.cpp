@@ -93,8 +93,10 @@ int main(int argc, char** argv) {
     check(std::strlen(filter(kBucketFilter, INT_MIN).c_str()) < 0x100 - 1, "the filter fits the game's 0x100 bytes with any Id");
     check(pack_car_game("", true) == "fh6" && pack_car_game("fm", true) == "fm" && pack_car_game("FH5", false) == "fh5" &&
               pack_car_game("BMW_M4CS_25", true) == "fh6" && pack_car_game("mediapc", true) == "fh6" &&
-              pack_car_game("", false).empty() && pack_car_game("fm", false) == "fm",
-          "a car's game: source= fh5 or fm, else FH6 with fh6= (older packs, FH6 mods), else none");
+              pack_car_game("", false).empty() && pack_car_game("fm", false) == "fm" &&
+              pack_car_game("fh5 mod", true) == "fh5" && pack_car_game(" FH5  Cool Mod", true) == "fh5" &&
+              pack_car_game("fm mod", false) == "fm" && pack_car_game("mod", true) == "fh6",
+          "a car's game: source='s first word fh5 or fm, else FH6 with fh6= (older packs, FH6 mods), else none");
 
     const fs::path copy = fs::temp_directory_path() / "car_buckets_test.slt";
     std::error_code ec;

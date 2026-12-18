@@ -25,8 +25,25 @@ void put(char (&out)[N], const std::string& s) {
 
 } // namespace
 
+bool pack_source_is_mod(const std::string& source) {
+    std::size_t a = 0;
+    while (a < source.size()) {
+        while (a < source.size() && std::isspace(static_cast<unsigned char>(source[a]))) ++a;
+        std::size_t b = a;
+        while (b < source.size() && !std::isspace(static_cast<unsigned char>(source[b]))) ++b;
+        if (b > a) {
+            const std::string w = lower(source.substr(a, b - a));
+            if (w != "fh6" && w != "fh5" && w != "fm") return true;
+        }
+        a = b;
+    }
+    return false;
+}
+
 std::string car_key(const CarInfoRow& r) {
     if (!r.from_pack) return "fh2:" + lower(r.media);
+    // a mod's car isn't the game's car it replaces: its own media name, which no other installed car has
+    if (pack_source_is_mod(r.source)) return "mod:" + lower(r.media);
     if (!r.game.empty() && !r.source_media.empty()) return lower(r.game) + ":" + lower(r.source_media);
     return "pack:" + lower(r.media);
 }

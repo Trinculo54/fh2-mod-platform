@@ -20,8 +20,12 @@ struct CarInfoRow {
 };
 
 // car_info_rules.cpp: pure, tests\car_info_test.cpp checks them.
-// The car's key: "fh2:<media>" for a game car; a pack car's "<game>:<source media>", else "pack:<media>". Lower case.
+// The car's key: "fh2:<media>" for a game car; for a pack car, "mod:<media>" when it was made from a mod's car
+// (pack_source_is_mod), "<game>:<source media>" when it names the car it was made from, else "pack:<media>". Lower case.
 std::string car_key(const CarInfoRow& r);
+// pack.ini's source names a mod: it has a word that isn't a game's code (fh6, fh5, fm), such as "mod", "fh5 mod",
+// a mod's name, or (packs made before 2.9.4) the replaced car's media name.
+bool pack_source_is_mod(const std::string& source);
 // car_info's answer for `row` (nullptr: the database hasn't got that Id), `known` false before the database is read:
 // 1, 0 or -1, and `info` filled up to its size (at least offsetof(FH2CarInfo, key), else -1).
 int fill_car_info(const CarInfoRow* row, bool known, int32_t car_id, FH2CarInfo* info);
