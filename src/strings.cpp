@@ -512,8 +512,10 @@ int override_string_table(const fs::path& mount, std::string_view file,
         const auto orig = unzip_file(e.path(), file);
         if (orig.empty()) continue;
         const std::string lang = e.path().stem().string();
-        const auto data        = edit_lsb2(
-            orig, [&](uint16_t key, const std::wstring& text) { return edit(lang, key, text); }, nullptr, add);
+        std::map<uint16_t, std::wstring> added;   // new keys' text goes through `edit` too, so it can be each language's own
+        for (const auto& [key, text] : add) added.emplace(key, edit(lang, key, text));
+        const auto data = edit_lsb2(
+            orig, [&](uint16_t key, const std::wstring& text) { return edit(lang, key, text); }, nullptr, added);
         if (data.empty()) continue;
         fs::create_directories(target.parent_path(), ec);
         const auto tmp = target.wstring() + L".tmp";

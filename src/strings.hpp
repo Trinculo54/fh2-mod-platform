@@ -42,8 +42,8 @@ std::filesystem::path find_game_mount(const std::filesystem::path& azimuth_dir,
 // <mount>\mediaoverride\Stripped\StringTables\<lang>\<file>. With `remove`
 // set, deletes those overrides instead. A non-empty `override_root` is used instead of
 // <mount>\mediaoverride. `edit` is told which language's table it's editing: the zip's name,
-// as it's spelt ("EN", "br"). `add`: new keys, as edit_lsb2. Returns how many were written or
-// removed.
+// as it's spelt ("EN", "br"). `add`: new keys, as edit_lsb2, their text put through `edit` too.
+// Returns how many were written or removed.
 int override_string_table(const std::filesystem::path& mount, std::string_view file,
                           const std::function<std::wstring(std::string_view lang, uint16_t, const std::wstring&)>& edit,
                           bool remove = false, const std::filesystem::path& override_root = {},

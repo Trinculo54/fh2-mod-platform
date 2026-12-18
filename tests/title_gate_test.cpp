@@ -5,12 +5,16 @@
 //   title_gate_test other   FH2 and FH3 set up, FH3 picked: the mod's DLL is never loaded
 //   title_gate_test fh2     FH2 and FH3 set up, FH2 picked: the mod loads then, and VirtualProtect returns only once
 //                           its fh2mod_init has
+//   title_gate_test update  as fh2, with a mod that has a newer release in its update check's cache and looks into
+//                           the game's string tables held off the loader's thread (GATEMOD_UPDATE): the notice is
+//                           written, and Azimuth isn't held for those looks
 //   title_gate_test alone   only FH2 set up: the mod loads as Azimuth starts, with no game mapped
 //   title_gate_test told --skip-launcher   FH2 and FH3 set up, Azimuth told to start FH2: as alone
 #include <windows.h>
 
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -77,6 +81,17 @@ int main(int argc, char** argv) {
     std::ofstream("data\\azimuth.ini")
         << "[launcher]\ngame=1a96545b\n[title-1a96545b]\nfolder=FH2\nname=Forza Horizon 2\n"
         << (shared ? "[title-4ce1dfab]\nfolder=FH3\nname=Forza Horizon 3\n" : "");
+    const bool update = which == "update";
+    if (update) {
+        // a game folder with string tables to write (none here: Main.str is written for no language, which is enough),
+        // and the update check's answer from "earlier", so it asks nobody
+        for (const char* d : {"FH2\\Mount\\media", "FH2\\Mount\\media\\Stripped", "FH2\\Mount\\media\\Stripped\\StringTables",
+                              "fh2-mods\\notices"})
+            CreateDirectoryA(d, nullptr);
+        std::ofstream("fh2-mods\\notices\\GateUpdate.check")
+            << "checked=" << static_cast<long long>(std::time(nullptr)) << "\nlatest=v9.9.9\nversion=1.0.0\n";
+        SetEnvironmentVariableA("GATEMOD_UPDATE", "1");
+    }
     if (!LoadLibraryA(".\\d3dcompiler_47.dll")) finish(which.c_str(), 1, "");
 
     if (which == "alone" || which == "told") {
@@ -86,7 +101,7 @@ int main(int argc, char** argv) {
         finish(which.c_str(), 0, "the mod started as Azimuth did, and the gate stayed out of it");
     }
 
-    const bool fh2 = which == "fh2";
+    const bool fh2 = which == "fh2" || update;
     if (!wait_for([] { return platform_log().find("so no mod is loaded until a game is picked") != std::string::npos; }))
         finish(which.c_str(), 4, "");
     Sleep(300); // long enough for a mod to have loaded, if the gate let one
@@ -98,6 +113,7 @@ int main(int argc, char** argv) {
     if (!image) finish(which.c_str(), 6, "");
     game_header(image, fh2 ? kFh2Stamp : kFh3Stamp, size);
     DWORD old = 0;
+    const ULONGLONG t0 = GetTickCount64();
     if (!VirtualProtect(image + 0x1000, 0x1000, PAGE_EXECUTE_READ, &old)) finish(which.c_str(), 7, "");
 
     if (fh2) {
@@ -108,6 +124,19 @@ int main(int argc, char** argv) {
             log.find("ms later; the game starts") == std::string::npos ||
             log.find("title gate: Forza Horizon 2 was picked; loading the mods") == std::string::npos)
             finish(which.c_str(), 9, "");
+        if (update) {
+            const ULONGLONG held    = GetTickCount64() - t0;
+            const std::size_t found = log.find("[GateUpdate] update available: v9.9.9");
+            std::ifstream n("fh2-mods\\notices\\GateUpdate.txt", std::ios::binary);
+            const std::string notice{std::istreambuf_iterator<char>(n), {}};
+            if (found == std::string::npos || notice.find("GateUpdate 9.9.9 is out") == std::string::npos) finish(which.c_str(), 13, "");
+            // Main.str written with the notice before the game went on
+            if (log.find("title notices", found) == std::string::npos) finish(which.c_str(), 14, "");
+            // the mod takes 300 ms and each held look 3 s: Azimuth was held for the mod alone
+            std::printf("update: Azimuth was held %llu ms\n", held);
+            if (held >= 2500) finish(which.c_str(), 15, "");
+            finish(which.c_str(), 0, "the update notice was written, and the start didn't wait for a table written off the loader's thread");
+        }
         finish(which.c_str(), 0, "the mod loaded once FH2 was picked, and Azimuth was held until it had started");
     }
     if (!wait_for([] { return platform_log().find("not Forza Horizon 2: no mods are loaded") != std::string::npos; }))

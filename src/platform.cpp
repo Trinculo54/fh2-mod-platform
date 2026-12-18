@@ -19,7 +19,10 @@
 #include <windows.h>
 #include <psapi.h>
 
+#include "car_buckets.hpp"
+#include "car_info.hpp"
 #include "db_guards.hpp"
+#include "spacers.hpp"
 #include "fh2mod_hud.h"
 #include "fh2mod_pad.h"
 #include "hud_layer.hpp"
@@ -192,6 +195,8 @@ std::wstring shipped_name(const std::wstring& file) {
 }
 
 // Every copy of the platform loaded from Azimuth's folder, this one included.
+std::atomic<bool> g_this_copy_runs{false};   // set once this copy has decided to load the mods (fh2mod_platform_runs)
+
 std::vector<Copy> platform_copies() {
     std::vector<Copy> out;
     HMODULE mods[1024];
@@ -325,11 +330,19 @@ const std::vector<std::string>& platform_lines() {   // under g_mu
     return g_platform_lines;
 }
 
+HANDLE g_mods_ready = nullptr;   // set once every fh2mod_init has returned
+DWORD g_loader_thread = 0;
+
 // Rebuilds every dirty table from all mods' edits (later registrations win
 // on the same key), and Main.str's "TO START" from the notices.
 void apply_all() {
     std::scoped_lock lk{g_mu};
     if (g_game.empty() || g_dirty.empty()) return;
+    // While the mods are starting, only the loader writes: a write from another thread (an update check's, a mod's
+    // own) would hold g_mu, and with it the loader and the title gate, for as long as its reads of the game's tables
+    // take, and a mod's file hook can hold each of those for seconds until the game's code is ready. Its tables stay
+    // dirty for the loader's first write, or the one it makes once the mods are ready (load_mods).
+    if (GetCurrentThreadId() != g_loader_thread && WaitForSingleObject(g_mods_ready, 0) != WAIT_OBJECT_0) return;
     std::set<std::string> written = read_manifest();
     for (const auto& table : g_dirty) {
         std::map<uint16_t, std::wstring> keys;
@@ -372,8 +385,10 @@ void apply_all() {
             if (mu) WaitForSingleObject(mu, 10000);
             notices = any_notices(g_azimuth) || !platform_lines().empty();
         }
-        // Car names a pack or mod gave as text, as new keys (database.cpp).
-        const auto add    = table == "data_car.str" ? database_strings() : std::map<uint16_t, std::wstring>{};
+        // Names a pack or mod gave as text (cars', upgrades'), and the Modded category's, as new keys (database.cpp).
+        const auto db_add = database_strings();
+        const auto add    = db_add.count(table) ? db_add.at(table) : std::map<uint16_t, std::wstring>{};
+        const char* added = table == "data_car.str" ? " car names added" : " names added";
         const bool remove = keys.empty() && tr_keys.empty() && texts.empty() && !notices && add.empty();
         const auto name   = g_table_names.count(table) ? g_table_names[table] : table;
         // Where the platform wrote it before: removed from each; written to this session's root, and still listed in
@@ -385,7 +400,8 @@ void apply_all() {
                 if ((was & r) && r != current_root())
                     removed_elsewhere += override_string_table(g_game, name, {}, true, root_folder(r));
         const auto edit = [&](std::string_view lang, uint16_t key, const std::wstring& t) {
-            std::wstring s = t;
+            // a key added with a message from later() (Modded's name) gets this table's language's words
+            std::wstring s = !t.empty() && t[0] == L'\x1E' ? widen(shown_in(narrow(t), lang)) : t;
             if (auto k = keys.find(key); k != keys.end()) s = k->second;
             if (auto k = tr_keys.find(key); k != tr_keys.end())
                 s = l10n_table_text(k->second.mod, k->second.key, k->second.english, lang);
@@ -410,13 +426,16 @@ void apply_all() {
             return s;
         };
         const int n = removed_elsewhere + override_string_table(g_game, name, edit, remove, override_root(), add);
-        // With Extra Options and car packs, eo-media has a database of its own, read ahead of mediaoverride's: its car
-        // names go in a Data_Car.str beside it, with the same edits. (eo-media's tables are removed at every start.)
-        if (table == "data_car.str" && eo_packs())
-            if (const auto eo_add = eo_database_strings(); !eo_add.empty())
+        // With Extra Options and car packs, eo-media has a database of its own, read ahead of mediaoverride's: its
+        // names go in a Data_Car.str (and the upgrades' tables) beside it, with the same edits. (eo-media's tables are
+        // removed at every start.)
+        if (eo_packs())
+            if (const auto eo_all = eo_database_strings(); eo_all.count(table)) {
+                const auto& eo_add = eo_all.at(table);
                 plog("wrote " + name + " in " + temp_drive_spelling(eo_media()) + " for " +
                      std::to_string(override_string_table(g_game, name, edit, false, eo_media(), eo_add)) + " languages (" +
-                     std::to_string(eo_add.size()) + " car names added, for the database there)");
+                     std::to_string(eo_add.size()) + added + ", for the database there)");
+            }
         if (mu) {
             ReleaseMutex(mu);
             CloseHandle(mu);
@@ -429,7 +448,7 @@ void apply_all() {
             g_table_roots[table] = was | current_root();
             plog("wrote " + name + " for " + std::to_string(n) + " languages (" + std::to_string(keys.size() + tr_keys.size()) +
                  " key edits, " + (tr_keys.empty() ? "" : std::to_string(tr_keys.size()) + " of them in each language's own words, ") + std::to_string(texts.size()) + " text replacements" +
-                 (add.empty() ? "" : ", " + std::to_string(add.size()) + " car names added") +
+                 (add.empty() ? "" : ", " + std::to_string(add.size()) + added) +
                  (is_main && notices ? ", title notices" : "") + ")");
             written.insert(table);
         }
@@ -837,12 +856,21 @@ void build_database() {
     std::vector<FH2Mod*> ptrs;
     for (auto& c : snap) ptrs.push_back(&c);
     apply_database(ptrs);
-    // Its car names given as text go into Data_Car.str (and come out again once there are none).
+    // Its names given as text go into their string tables: cars' into Data_Car.str, upgrades' and their categories'
+    // into Upgrades.str and UpgradeTypes.str, and the Modded category's into CarBuckets.str (and come out again once
+    // there are none).
     {
         std::scoped_lock lk{g_mu};
-        if (database_strings().empty() && eo_database_strings().empty() && !read_manifest().count("data_car.str")) return;
-        g_dirty.insert("data_car.str");
-        g_table_names.emplace("data_car.str", "Data_Car.str");
+        const auto now = database_strings(), eo = eo_database_strings();
+        const auto was = read_manifest();
+        bool any       = false;
+        for (const auto& [table, shown] : kDatabaseStringTables) {
+            if (!now.count(table) && !eo.count(table) && !was.count(table)) continue;
+            g_dirty.insert(table);
+            g_table_names.emplace(table, shown);
+            any = true;
+        }
+        if (!any) return;
     }
     apply_all();
 }
@@ -855,8 +883,6 @@ struct Interface {
     const void* iface;
 };
 std::map<std::string, Interface> g_interfaces;
-HANDLE g_mods_ready = nullptr;   // set once every fh2mod_init has returned
-DWORD g_loader_thread = 0;
 
 void api_publish_interface(FH2Mod* m, const char* name, uint32_t version, const void* iface) {
     if (!m || !name || !*name) return;
@@ -1614,12 +1640,16 @@ DWORD WINAPI load_mods(LPVOID) {
     build_database();
     eo_overlay_ready();   // with Extra Options: eo-media's database and names are this session's from here on
     db_guards_start(&g_api);   // the guards for a database missing a car's rows, once the game's code is ready
+    car_buckets_start(&g_api);   // the category filter's Modded, when the database has it
+    car_info_start(&g_api);      // player_car_id: the player's car, once the game's code is ready
+    spacers_start(&g_api);     // car packs' wheel spacers, when the database has any, once the game's code is ready
     settings_start(&g_api);
     pad_layer_start(&g_api);
     plog(std::to_string(loaded.size()) + " mod(s) loaded");
     start_save_snapshot();
     write_session_status();
     SetEvent(g_mods_ready);
+    apply_all();   // what other threads left dirty while the mods were starting (apply_all)
 
     // Tables written last time that no mod has edited by now are leftovers
     // (a mod removed, or a feature turned off): clean them up. Wait a little
@@ -2017,6 +2047,38 @@ std::vector<ModEntry> mod_entries() {
 
 // Which copy of the platform runs when Azimuth loads two: see this_copy_runs.
 extern "C" __declspec(dllexport) uint32_t fh2mod_platform_version() { return fh2platform::packed_version(); }
+// 1 in the copy that loads the mods (2.9.4 on): the copy whose fh2mod_car_info answers.
+extern "C" __declspec(dllexport) int fh2mod_platform_runs() { return fh2platform::g_this_copy_runs.load() ? 1 : 0; }
+
+namespace fh2platform {
+namespace {
+// For a DLL that isn't a platform mod, which may ask either copy: the copy that runs answers. A copy that stood
+// down asks it (one of 2.9.4 or later: an older copy that runs has no answer, -1 or 0).
+template <class Fn>
+Fn running_copy_export(const char* name) {
+    for (const Copy& c : platform_copies()) {
+        if (c.mod == g_self) continue;
+        const auto runs = reinterpret_cast<int (*)()>(GetProcAddress(c.mod, "fh2mod_platform_runs"));
+        if (runs && runs() == 1) return reinterpret_cast<Fn>(GetProcAddress(c.mod, name));
+    }
+    return nullptr;
+}
+} // namespace
+} // namespace fh2platform
+
+// car_info and player_car_id (API 13) for DLLs that aren't platform mods (fh2mod.h: FH2CarInfoFn, FH2PlayerCarIdFn).
+extern "C" __declspec(dllexport) int fh2mod_car_info(int32_t car_id, FH2CarInfo* info) {
+    using namespace fh2platform;
+    if (g_this_copy_runs.load()) return car_info(car_id, info);
+    if (const auto other = running_copy_export<FH2CarInfoFn>("fh2mod_car_info")) return other(car_id, info);
+    return -1;
+}
+extern "C" __declspec(dllexport) int32_t fh2mod_player_car_id() {
+    using namespace fh2platform;
+    if (g_this_copy_runs.load()) return player_car_id();
+    if (const auto other = running_copy_export<FH2PlayerCarIdFn>("fh2mod_player_car_id")) return other();
+    return 0;
+}
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     using namespace fh2platform;
@@ -2046,6 +2108,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
             [](LPVOID) -> DWORD {
                 // Another copy of the platform may be loaded too (Azimuth 1.0.1 imports both names).
                 if (!this_copy_runs()) return 0;
+                g_this_copy_runs = true;
                 // azimuth.exe --game=DIR starts the game in DIR, when that's FH2.
                 const fs::path started = command_line_game_folder();
                 g_game         = find_game_mount(g_azimuth, holds_fh2_exe(started) ? started : fs::path{});
@@ -2108,6 +2171,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
                 g_api.format_number     = l10n_format_number;
                 g_api.format_date       = l10n_format_date;
                 fill_ui_api(g_api);
+                fill_car_info_api(g_api);
                 return load_mods(nullptr);
             },
             nullptr, 0, nullptr))

@@ -2,12 +2,12 @@
 # Runs the title gate test under Wine. Needs a build with -DFH2MOD_TESTS=ON in build-test/:
 #   tests/run_title_gate_test.sh
 # Under Wine the gate stays out of it by design, so there only "alone" and "told" say anything; run natively (the
-# test as azimuth.exe on Windows), all four do. FH2MOD_GATE_NATIVE=1 says the stand-in for wine is a native run.
+# test as azimuth.exe on Windows), all five do. FH2MOD_GATE_NATIVE=1 says the stand-in for wine is a native run.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 b=$root/build-test
 cases="alone told"
-[ -n "${FH2MOD_GATE_NATIVE:-}" ] && cases="other fh2 alone told"
+[ -n "${FH2MOD_GATE_NATIVE:-}" ] && cases="other fh2 update alone told"
 status=0
 for c in $cases; do
     dir=$(mktemp -d)

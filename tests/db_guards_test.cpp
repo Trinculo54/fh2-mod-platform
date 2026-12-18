@@ -111,6 +111,7 @@ const Range kChecked[] = {
     {0x2DEFEC0, 8, "platform"}, {0x2DEF9C8, 8, "platform"}, {0x2DF06C0, 8, "platform"}, {0x2DF07B0, 8, "platform"},
     {0x2E53940, 8, "platform"}, {0x2E6EF28, 8, "platform"}, {0xDDACAD, 16, "platform"}, {0xDDAE1F, 16, "platform"},
     {0xDDB2F5, 16, "platform"}, {0xDDB910, 16, "platform"}, {0xDDBB3E, 16, "platform"},
+    {0x910F82, 5, "platform"}, {0xCA57E3, 5, "platform"}, {0xCCA885, 5, "platform"}, {0xCCA961, 5, "platform"}, {0xC967DB, 10, "platform"}, {0xDB115D, 8, "platform"},
 };
 
 } // namespace

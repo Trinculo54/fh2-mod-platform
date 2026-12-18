@@ -30,6 +30,7 @@ struct Outcome {
     bool base_unread = false;                           // left out only because `base` couldn't be read: that can pass
     std::vector<std::string> warnings;                  // what in its SQL or pack.ini could clash with packs' cars (later())
     std::vector<std::string> notes;                     // for the log only
+    std::vector<std::pair<std::string, int64_t>> moved; // cars given a new Id though one was recorded: the old Id
 };
 
 // One Outcome a source, in order. `base` is the database being built on (read only; null when it
@@ -51,16 +52,31 @@ struct Outcome {
 // whose SQL never says {car:X} for one of its cars, and a new car that can't have the Id it asks for
 // (or asks for one that can't be given).
 //
-// `reserved`: car Ids that Extra Options' own mods add once the game has opened the database, so they're in
-// neither `base` nor the sources. No new car is given one. A recorded Id stays (Extra Options gives its own car
-// another Id, or leaves its mod out), unless that mod shares rows by Id (`shared`): then the pack is left out,
-// as its car's row would become the mod's.
+// `reserved`: car Ids whose rows Extra Options' own mods write once the game has opened the database, so they're
+// in neither `base` nor the sources: the cars they add, and the other car Ids their rows are keyed by (a mod of
+// shared records can write a car's body, parts and physics without adding the car). No new car is given one. A
+// recorded Id stays (Extra Options gives its own rows other Ids, or leaves its mod out), unless that mod shares rows
+// by Id (`shared`): then its rows would replace the car's, so the car is given a new Id, as a new car is, and
+// Outcome::moved says so (a save's copy of the car, by its old Id, is no longer that car).
 struct Reserved {
-    std::string what;      // "Data_Car 3005 in its mod X", after "Extra Options has"
+    std::string what;      // "Data_Car 3005 in its mod X" or "Data_CarBody 3000000 in its mod X", after "Extra Options has"
     bool shared = false;   // its database.json says id_conflicts last_wins
 };
 std::vector<Outcome> plan(sqlite3* base, const std::string& shown, const std::vector<Source>& sources,
                           const std::map<std::string, int64_t>& record, const std::map<int64_t, Reserved>& reserved = {});
+
+// What one Extra Options mod's database.json (format 2: "tables" by name, each with its "key" columns and arrays of
+// rows such as "insert") holds for pack cars' Ids: the cars its Data_Car rows add, and every other car Id one of its
+// rows is keyed by in a table a pack car has rows in, the way a pack car's are (the car's Id in Data_Car, Data_Engine,
+// Data_Drivetrain, Data_Car_Buckets, CameraOverrides and CarExceptions; <Id> * 1000 + n in Data_CarBody and List_*),
+// from kFirstPackCar to below kFirstHandMade.
+struct EoDatabase {
+    bool read = false;                   // it has "tables"
+    bool last_wins = false;              // its "id_conflicts" is "last_wins": a row with a key already there replaces it
+    std::vector<int64_t> cars;           // Data_Car Ids it adds, in order
+    std::map<int64_t, std::string> rows; // other car Ids -> the first row keyed by one: "Data_CarBody 3000000"
+};
+EoDatabase read_eo_database(const std::string& json);
 
 // SQL text split into its statements (sqlite3_complete), each with its ';'. Text after the last
 // complete one comes last, if it has more than spaces.

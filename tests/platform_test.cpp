@@ -150,10 +150,11 @@ static bool hud_started(const std::string& log) {
            has(log, "[HUD layer] the game's code never became ready");
 }
 
-// The "full" phase with the game mapped: the start threads of pop-ups and the database guards have finished, one
-// way or another.
+// The "full" phase with the game mapped: the start threads of pop-ups, the database guards and car info have
+// finished, one way or another.
 static bool full_started(const std::string& log) {
-    return has(log, "[Pop-ups] pop-ups and tips are ") && (has(log, "[Database guards] on (") || has(log, "[Database guards] off"));
+    return has(log, "[Pop-ups] pop-ups and tips are ") && (has(log, "[Database guards] on (") || has(log, "[Database guards] off")) &&
+           has(log, "[Car info] ");
 }
 
 // fh2mod.exe with these arguments: its exit code and what it printed (platform 2.8.0's commands).
@@ -482,7 +483,7 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("---- platform.log\n%s----\n", log.c_str());
 
     if (phase == L"full") {
-        CHECK(has(log, "FH2 Mod Platform 2.9.3 (API 12)"));
+        CHECK(has(log, "FH2 Mod Platform 2.9.4 (API 13)"));
         CHECK(has(log, "media overrides: Extra Options isn't loaded, so the platform mounts mediaoverride"));
         // decided once, at start, and said so; the files, text and database below are where it said
         CHECK(has(log, own_layer() ? "media overrides: this Azimuth folder has data\\titles\\1A96545B (where Azimuth keeps the game's T:\\ "
@@ -702,6 +703,7 @@ int wmain(int argc, wchar_t** argv) {
         if (argc <= 2) {
             CHECK(!has(log, "[TestMod] shows pop-ups without saying so") && !has(log, "[Pop-ups]"));   // declared; no hooks without a game
             CHECK(!has(log, "[Database guards]"));
+            CHECK(!has(log, "[Car info]"));   // no game: player_car_id stays 0, quietly
         } else {
             // the game mapped, with its exe in the game folder: the code is checked against the exe, matches, and the
             // hooks go in (TestMod declared pop-ups and tips; mods' SQL means the platform built the database)
@@ -710,6 +712,7 @@ int wmain(int argc, wchar_t** argv) {
                            "the Notifications setting read, the HUD suspend read"));
             CHECK(has(log, own_layer() ? "[Database guards] on (the platform built this Azimuth folder's database with car packs' or mods' changes)"
                                        : "[Database guards] on (the platform built mediaoverride's database with mods' changes)"));
+            CHECK(has(log, "[Car info] on: player_car_id follows the car the player drives"));   // its four code checks pass
             CHECK(!has(log, "couldn't be read from the game folder") && !has(log, "doesn't match the exe on disk") && !has(log, "it isn't code"));
         }
         CHECK(!has(log, "isn't in this build yet"));   // every member is built
@@ -754,7 +757,7 @@ int wmain(int argc, wchar_t** argv) {
         // travel without the game's code
         CHECK(has(log, "[TestMod] api 12: close_menus 0, set_page_tile_icon 1, the wrong ones 0, fast_travel 0, open_map 0"));
         CHECK(has(log, "[TestMod] close_menus: only from a page's on_button or its message box's on_choose") &&
-              has(log, "[TestMod] set_page_tile_icon: Tools isn't on a tile") && has(log, "[TestMod] set_page_tile_icon: not a texture path: <bad>.png") &&
+              has(log, "[TestMod] set_page_tile_icon: Tools isn't on a tile") && has(log, "[TestMod] set_page_tile_icon: not a texture path (/ForzaUI;component/Textures/...png): <bad>.png") &&
               has(log, "[TestMod] open_map: the map button's code couldn't be hooked this session") &&
               has(log, "[TestMod] fast_travel: the game's fast travel couldn't be set up this session"));
         CHECK(has(log, "[TestMod] show_page_hint: Tools has no hint 9 (it has 3; set them with set_page_hints)") &&
@@ -835,7 +838,7 @@ int wmain(int argc, wchar_t** argv) {
             CHECK(id.size() >= 17 && id[8] == '-' && id[15] == '-' && id.substr(16) == std::to_string(GetCurrentProcessId()));
             CHECK(has(log, ("session " + id + ": started ").c_str()));
             const std::string copy = slurp(fs::path(L"fh2-mods\\platform-logs") / ("platform-" + id + ".log"));
-            CHECK(has(copy, "FH2 Mod Platform 2.9.3 (API 12)") && has(copy, "[TestMod] session id "));
+            CHECK(has(copy, "FH2 Mod Platform 2.9.4 (API 13)") && has(copy, "[TestMod] session id "));
             CHECK(slurp(fs::path(L"TestModData\\logs") / (id + ".log")) == "test mod's own log\n");
             CHECK(has(log, ("[TestMod] session log: TestModData\\logs\\" + id + ".log (the newest 3 kept)").c_str()));
             CHECK(has(log, "[TestMod] bad log folder refused") &&
@@ -855,7 +858,7 @@ int wmain(int argc, wchar_t** argv) {
                       !has(log, "[TestMod] save snapshot asked for"));
             }
             CHECK(has(status, ("\"session\": \"" + id + "\"").c_str()) && has(status, "\"state\": \"running\"") &&
-                  has(status, "\"platform\": \"2.9.3\"") && has(status, "\"TestMod\": \"1.0.0\""));
+                  has(status, "\"platform\": \"2.9.4\"") && has(status, "\"TestMod\": \"1.0.0\""));
         }
         // The game's menus were given: the pages are written. (Not with the game mapped: this
         // test's copy of it doesn't pass the menus' code checks, so the platform takes them out; see map_game.)
@@ -955,7 +958,7 @@ int wmain(int argc, wchar_t** argv) {
             CHECK(has(installed, "set later."));
             // the platform's own lines as whole sentences, one for each state (platform 2.9.0)
             CHECK(has(installed, "Heading=\"Version 0.5.0 (doesn't check for updates)\""));
-            CHECK(has(installed, "It isn't working: It needs FH2 Mod Platform 9.9.9 or newer; this is 2.9.3. Reinstall it to get the "
+            CHECK(has(installed, "It isn't working: It needs FH2 Mod Platform 9.9.9 or newer; this is 2.9.4. Reinstall it to get the "
                                  "platform it came with. fh2-mods\\platform.log has more."));
             // "One home" (platform 2.9.0): YOUR MODS, "MODS / YOUR MODS", a row per mod ending in ">" with what A shows
             CHECK(has(installed, "Tag=\"MODS\" Content=\"YOUR MODS\""));
@@ -1008,7 +1011,7 @@ int wmain(int argc, wchar_t** argv) {
             // view, with one row while nothing has shown); no UI templates page without Developer=1. AaaMod's page has the
             // platform's Pop-ups row; TestMod has a row of its own (FH2_UI_USES_OWN_SWITCH), so it has none.
             {
-                CHECK(has(installed, "local:BindingProxy.A=\"FH2 Mod Platform\" local:BindingProxy.C=\"2.9.3  &gt;\""));
+                CHECK(has(installed, "local:BindingProxy.A=\"FH2 Mod Platform\" local:BindingProxy.C=\"2.9.4  &gt;\""));
                 CHECK(has(installed, "Heading=\"FH2 Mod Platform\" Description=\"Pop-ups and tips from every mod, and the last ones shown. Press A to open it.\""));
                 CHECK(has(installed, "Tag=\"MODS\" Content=\"FH2 MOD PLATFORM\"") && has(installed, "Content=\"RECENT POP-UPS\""));
                 const std::size_t heading = installed.find("Heading=\"Pop-ups and tips\""), choice = installed.find("Heading=\"Mod pop-ups\"");
