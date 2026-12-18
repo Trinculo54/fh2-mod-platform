@@ -123,6 +123,9 @@ struct CarPack {
     std::vector<std::string> car_names;       // and each one's name= there ("" for none), for the MODS tab
     std::vector<std::string> wanted_ids;      // and its id= ("" for none): the Id it asks for (car_ids.cpp)
     std::vector<std::string> games;           // and the game it comes from, by its source= and fh6= (pack_car_game)
+    // and, for car_info (car_info.hpp): its base= (the FH2 car it was built on), fh6= (its media name in the game it came
+    // from), source= as written, and source_id= (its Id there: "" for none)
+    std::vector<std::string> bases, source_media, sources, source_ids;
     // A car's engine sound of its own (pack.ini's [car] engine_sound, engine_sound_base, engine_synth): the pack's SQL
     // names the stock engine_sound_base (the game finds events only under stock names); the platform links that bank
     // under engine_sound, and an engine sound mod (SynthWrapper) told about it in fh2-mods\platform-engine-synths.txt

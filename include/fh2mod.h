@@ -33,7 +33,7 @@
 extern "C" {
 #endif
 
-#define FH2MOD_API_VERSION 12
+#define FH2MOD_API_VERSION 13
 
 #ifdef __cplusplus
 #define FH2MOD_EXPORT extern "C" __declspec(dllexport)
@@ -58,6 +58,8 @@ typedef struct FH2Prompt FH2Prompt;
 typedef struct FH2Toast FH2Toast;
 typedef struct FH2Tip FH2Tip;
 typedef struct FH2MessageBox FH2MessageBox;
+/* What the platform knows of a car (API 13), defined below FH2ModApi. */
+typedef struct FH2CarInfo FH2CarInfo;
 
 /* The CPU's registers at an instruction hook (API 7): see hook_instruction.
    rsp is what it was at the hooked instruction; changing it has no effect. */
@@ -852,6 +854,32 @@ typedef struct FH2ModApi {
        update (within 5 s, or not at all), so only while driving in free roam. Returns 1,
        or 0 in a session where it couldn't be set up (the log says why). */
     int (*fast_travel)(FH2Mod* mod, const float* at);
+
+    /* ---- API 13 (platform 2.9.4) ---- */
+
+    /* What the platform knows of the car with this Id (Data_Car's Id, as the game, its saves
+       and its garages have it): whether a car pack in fh2-cars added it, and if so which pack,
+       the game it came from and its Id there, and the FH2 car it was built on. Set
+       info->size = sizeof(FH2CarInfo) first: the platform fills no more than that (and sets
+       size to what it filled), so a mod built against a later, larger FH2CarInfo still works.
+       Returns 1 for a pack's car, 0 for one of the game's own (or another mod's, added with
+       its SQL), and -1 for an Id the game's database hasn't got, a NULL or too-small info, or
+       when it isn't known yet: the answer comes from the database the game reads, which is
+       built after every mod's fh2mod_init has returned (wait_for_mods, then ask). From any
+       thread; it reads only what the platform keeps, never the game.
+       A pack car's Id can differ between installs (car packs: Ids); its key doesn't, so use
+       key, not the Id, for anything kept or shared between players: a leaderboard, a saved
+       setting for a car. Check api_version >= 13 (or api->size) before calling.
+       A DLL that isn't a platform mod (an Extra Options plugin) can ask the same of the
+       platform's DLL through its export fh2mod_car_info, of the same form (docs/api.md). */
+    int (*car_info)(int32_t car_id, FH2CarInfo* info);
+    /* The Id of the car the player is driving (Data_Car's Id), or 0 before the player's car
+       has first been seen, and in a session where its code didn't match (the log says so).
+       It's noted as the game updates the player's car, so after a change of car it's the new
+       one as soon as that car is driven; in menus and photo mode it's the last car driven.
+       From any thread. Check api_version >= 13 (or api->size) before calling.
+       Export: fh2mod_player_car_id. */
+    int32_t (*player_car_id)(void);
 } FH2ModApi;
 
 /* Called on the game's UI thread when the player changes a row: keep it
@@ -1256,6 +1284,38 @@ typedef struct FH2PlatformOnline {
     int (*playing_online)(void);
     int (*going_online)(char* names, size_t size);
 } FH2PlatformOnline;
+
+/* What the platform knows of a car (API 13, car_info). Text is UTF-8, NUL-terminated, and ""
+   where there's none. */
+struct FH2CarInfo {
+    uint32_t size;          /* set to sizeof(FH2CarInfo) before asking; the platform sets it to
+                               what it filled */
+    int32_t car_id;         /* the Id asked about */
+    int32_t from_pack;      /* 1 when a car pack in fh2-cars added it, else 0 */
+    int32_t source_id;      /* a pack car's Id in the game it came from (its pack.ini source_id),
+                               or 0 */
+    int32_t base_id;        /* a pack car's base car (pack.ini base) as FH2 numbers it, or 0 */
+    int32_t reserved;
+    /* The same car on every install, to keep or share in place of its Id: "fh2:<media>" for
+       one of the game's cars; for a pack car, "<game>:<source media>" when its pack.ini names
+       the car it was made from ("fh6:bmw_m2comp_20", "fh5:...", "fm:..."), else
+       "pack:<media>". Lower case. */
+    char key[96];
+    char media[64];         /* Data_Car's MediaName: the car's zip under media\cars */
+    char pack[64];          /* a pack car's folder in fh2-cars */
+    char game[16];          /* where a pack car came from: "fh6", "fh5", "fm", or "" (made by
+                               hand); "fh2" for the game's own cars */
+    char source[64];        /* a pack car's pack.ini source as written (an FH6 mod's name, say) */
+    char source_media[64];  /* the media name it has in that game (pack.ini fh6) */
+    char base[64];          /* the FH2 car it was built on (pack.ini base) */
+    char name[128];         /* a pack car's pack.ini name, as the MODS tab shows it */
+};
+
+/* The platform DLL's exports for DLLs that aren't platform mods (from 2.9.4; find them with
+   GetProcAddress on GetModuleHandleW(L"DWrite.dll") or L"d3dcompiler_47.dll", either
+   answers): the same as car_info and player_car_id. */
+typedef int (*FH2CarInfoFn)(int32_t car_id, FH2CarInfo* info);
+typedef int32_t (*FH2PlayerCarIdFn)(void);
 
 /* What a mod exports. */
 typedef int (*FH2ModInitFn)(const FH2ModApi* api);

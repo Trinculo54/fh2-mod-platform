@@ -10,6 +10,7 @@
 // mediaoverride\Stripped\gamedbRC.slt, and check what the game would read.
 #include <windows.h>
 
+#include "../include/fh2mod.h"
 #include "../src/garage_cameras.hpp"
 #include "sqlite3.h"
 
@@ -769,7 +770,9 @@ static void car_ids() {
     const fs::path wish = c.dir / "fh2-cars" / "wish-pack";
     fs::create_directories(wish / "media");
     // (its name has a letter beyond ASCII: pack.ini is UTF-8)
-    std::ofstream{wish / "pack.ini"} << "[pack]\nname = Wish p\xC3\xA1" "ck\n\n[car WISH_Pack01]\nname = Wish car\nid = 3500\n";
+    // (and says where its car came from, for car_info: built on CarIdTest's HAND_Test01, car 3000)
+    std::ofstream{wish / "pack.ini"} << "[pack]\nname = Wish p\xC3\xA1" "ck\n\n[car WISH_Pack01]\nname = Wish car\nid = 3500\n"
+                                        "base = HAND_Test01\nfh6 = WISH_Source_21\nsource = fh5\nsource_id = 1234\n";
     std::ofstream{wish / "WISH_Pack01.sql"} << "CREATE TEMP TABLE wc AS SELECT * FROM Data_Car WHERE Id = 441;\n"
                                                "UPDATE wc SET Id = {car:WISH_Pack01}, MediaName = 'WISH_Pack01';\n"
                                                "INSERT INTO Data_Car SELECT * FROM wc; DROP TABLE wc;\n";
@@ -804,6 +807,18 @@ static void car_ids() {
     c.launch();
     CHECK(has(c.log, "database: same changes as last launch, reusing this folder's database on the temp drive"));
     CHECK(stamp(layer) == built && listed(record) == ids);
+
+    // car_info (API 13), through the platform DLL's export as a DLL that isn't a mod asks: what each car is.
+    c.launch(L"carinfo");
+    const std::string info = slurp(c.dir / "fh2-mods" / "car-info-test.txt");
+    std::printf("%s", info.c_str());
+    CHECK(has(c.log, "database: car_info knows ") && has(c.log, " car(s), 3 of them from car packs"));
+    CHECK(has(info, "3500 1 pack 1 source_id 1234 base 3000 key fh5:wish_source_21 game fh5 source fh5 source_media WISH_Source_21 "
+                    "base HAND_Test01 pack wish-pack name Wish car\n"));
+    CHECK(has(info, "3003 1 pack 1 source_id 0 base 0 key pack:test_pack01 game  source  source_media  base  pack test-pack name Test car\n"));
+    CHECK(has(info, "3000 0 pack 0 source_id 0 base 0 key fh2:hand_test01 game fh2 "));   // a mod's car, added by its SQL: not a pack's
+    CHECK(has(info, "441 0 pack 0 source_id 0 base 0 key fh2:"));
+    CHECK(has(info, "77777 -1 ") && has(info, "player 0\n"));
 
     // A mod that adds engine 3003, test-pack's car's: the pack is left out, and its car keeps its Id. A save may have
     // that car, so the saves are copied first (the first session only), and the title screen says so, with the pack and
@@ -1881,11 +1896,28 @@ int wmain(int argc, wchar_t** argv) {
             wchar_t eo[MAX_PATH];
             if (!GetFullPathNameW(L"..\\..\\fake-eo.dll", MAX_PATH, eo, nullptr) || !LoadLibraryW(eo)) return 4;
         }
-        if (!LoadLibraryW(L"d3dcompiler_47.dll")) return 2;
+        const HMODULE platform = LoadLibraryW(L"d3dcompiler_47.dll");
+        if (!platform) return 2;
         for (int i = 0; i < 600; ++i) {
             Sleep(50);
             const std::string log = slurp(L"fh2-mods\\platform.log");
-            if (has(log, "mod(s) loaded") && (how != L"snapshot" || has(log, "save snapshot:"))) TerminateProcess(GetCurrentProcess(), 0);
+            if (!has(log, "mod(s) loaded") || (how == L"snapshot" && !has(log, "save snapshot:"))) continue;
+            if (how == L"carinfo") {   // car_info through the export, into fh2-mods\car-info-test.txt
+                const auto car_info = reinterpret_cast<FH2CarInfoFn>(GetProcAddress(platform, "fh2mod_car_info"));
+                const auto player   = reinterpret_cast<FH2PlayerCarIdFn>(GetProcAddress(platform, "fh2mod_player_car_id"));
+                if (!car_info || !player) TerminateProcess(GetCurrentProcess(), 5);
+                std::ofstream out{"fh2-mods\\car-info-test.txt", std::ios::binary};
+                for (const int32_t id : {3500, 3003, 3000, 441, 77777}) {
+                    FH2CarInfo ci{};
+                    ci.size     = sizeof ci;
+                    const int r = car_info(id, &ci);
+                    out << id << ' ' << r << " pack " << ci.from_pack << " source_id " << ci.source_id << " base " << ci.base_id << " key "
+                        << ci.key << " game " << ci.game << " source " << ci.source << " source_media " << ci.source_media << " base "
+                        << ci.base << " pack " << ci.pack << " name " << ci.name << '\n';
+                }
+                out << "player " << player() << '\n';
+            }
+            TerminateProcess(GetCurrentProcess(), 0);
         }
         TerminateProcess(GetCurrentProcess(), 3);
         return 3;

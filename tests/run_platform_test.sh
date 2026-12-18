@@ -192,6 +192,7 @@ if command -v python3 > /dev/null; then
     python3 -I "$root/scripts/check_fonts.py" "${fonts[@]}"
 fi
 wine "$b/car_ids_test.exe"
+wine "$b/car_info_test.exe"
 wine "$b/volume_walk_test.exe"
 # The car packs' garage cameras (src/garage_cameras.hpp); with FH2_MEDIA, on the game's own list too.
 cams=()

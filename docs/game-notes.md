@@ -193,6 +193,7 @@ Every site below is the platform's own: don't hook it, patch it or check its byt
 | `0xDB115D` | the CAR TYPE filter's test of a car against the categories picked (`0xDB1110`, made by `0xDB7720`), so a pack car is Modded's | instruction | the same | 2.9.4 |
 | `0x3CDC0` | the game's SQLite `sqlite3Prepare`, to add a car's wheel spacers to the view its parts list is made from | function | the game reads a database with car packs' wheel spacers | 2.9.4 |
 | `0x10567FB`, `0x1058645` | the car build (`0x1056210`), once it has its copy of the car's parts (the borrowed slots emptied) and once it has stored the two track widths (the spacing added) | instruction | the same | 2.9.4 |
+| `0x2A9436` | ForzaCar's per-frame update (`0x2A9400`, vtable slot 0x80), where `rbx` is the car: notes the local player's car's Id (+0x118) for `player_car_id` (API 13); only reads | instruction | every session its code matches | 2.9.4 |
 
 "Since" is the release that first hooked the site. A 2.9.0 session without a mod that declares pop-ups or tips, plays UI sounds from outside its callbacks, or adds a HUD or pad layer, and without a database changed by a car pack or mod, hooks only what 2.8.0 hooked.
 

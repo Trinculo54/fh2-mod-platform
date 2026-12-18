@@ -62,7 +62,7 @@ set_source_files_properties(${_sqlite_src} PROPERTIES
     COMPILE_DEFINITIONS "SQLITE_OMIT_LOAD_EXTENSION;SQLITE_DEFAULT_MEMSTATUS=0")
 
 add_library(fh2mod_platform SHARED src/platform.cpp src/strings.cpp src/updates.cpp src/files.cpp
-            src/database.cpp src/car_ids.cpp src/media_overrides.cpp src/car_packs.cpp src/titles.cpp src/session.cpp src/hotkeys.cpp src/commands.cpp src/crash.cpp src/hooks.cpp src/settings.cpp src/pad_layer.cpp src/xml_text.cpp src/lang.cpp src/text.cpp src/l10n.cpp src/ui_templates.cpp src/ui_rules.cpp src/ui_sounds.cpp src/popup_queue.cpp src/popups.cpp src/seen.cpp src/wine.cpp src/xaml_safety.cpp src/page_guard.cpp src/ui_player.cpp src/db_guards.cpp src/db_guard_rules.cpp src/spacers.cpp src/spacer_rules.cpp src/car_buckets.cpp src/car_bucket_rules.cpp src/version.rc ${_minhook_src} ${_sqlite_src})
+            src/database.cpp src/car_ids.cpp src/media_overrides.cpp src/car_packs.cpp src/titles.cpp src/session.cpp src/hotkeys.cpp src/commands.cpp src/crash.cpp src/hooks.cpp src/settings.cpp src/pad_layer.cpp src/xml_text.cpp src/lang.cpp src/text.cpp src/l10n.cpp src/ui_templates.cpp src/ui_rules.cpp src/ui_sounds.cpp src/popup_queue.cpp src/popups.cpp src/seen.cpp src/wine.cpp src/xaml_safety.cpp src/page_guard.cpp src/ui_player.cpp src/db_guards.cpp src/db_guard_rules.cpp src/spacers.cpp src/spacer_rules.cpp src/car_buckets.cpp src/car_bucket_rules.cpp src/car_info.cpp src/car_info_rules.cpp src/version.rc ${_minhook_src} ${_sqlite_src})
 target_include_directories(fh2mod_platform PRIVATE third_party/minhook/include ${_minhook} third_party/sqlite)
 if(NOT MSVC)
     # InterlockedCompareExchange128, for rewriting call sites atomically.
@@ -267,6 +267,11 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_include_directories(car_buckets_test PRIVATE src third_party/sqlite)
         target_compile_options(car_buckets_test PRIVATE ${_warn})
         target_link_options(car_buckets_test PRIVATE -static)
+        # car_info's answers (src/car_info_rules.cpp), on their own: run car_info_test.exe.
+        add_executable(car_info_test tests/car_info_test.cpp src/car_info_rules.cpp)
+        target_include_directories(car_info_test PRIVATE src include)
+        target_compile_options(car_info_test PRIVATE ${_warn})
+        target_link_options(car_info_test PRIVATE -static)
         # What's different under Wine and Proton (src/wine.cpp), on its own: run wine_test.exe.
         add_executable(wine_test tests/wine_test.cpp src/wine.cpp)
         target_include_directories(wine_test PRIVATE src)

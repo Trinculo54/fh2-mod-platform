@@ -20,6 +20,7 @@
 #include <psapi.h>
 
 #include "car_buckets.hpp"
+#include "car_info.hpp"
 #include "db_guards.hpp"
 #include "spacers.hpp"
 #include "fh2mod_hud.h"
@@ -194,6 +195,8 @@ std::wstring shipped_name(const std::wstring& file) {
 }
 
 // Every copy of the platform loaded from Azimuth's folder, this one included.
+std::atomic<bool> g_this_copy_runs{false};   // set once this copy has decided to load the mods (fh2mod_platform_runs)
+
 std::vector<Copy> platform_copies() {
     std::vector<Copy> out;
     HMODULE mods[1024];
@@ -1638,6 +1641,7 @@ DWORD WINAPI load_mods(LPVOID) {
     eo_overlay_ready();   // with Extra Options: eo-media's database and names are this session's from here on
     db_guards_start(&g_api);   // the guards for a database missing a car's rows, once the game's code is ready
     car_buckets_start(&g_api);   // the category filter's Modded, when the database has it
+    car_info_start(&g_api);      // player_car_id: the player's car, once the game's code is ready
     spacers_start(&g_api);     // car packs' wheel spacers, when the database has any, once the game's code is ready
     settings_start(&g_api);
     pad_layer_start(&g_api);
@@ -2043,6 +2047,38 @@ std::vector<ModEntry> mod_entries() {
 
 // Which copy of the platform runs when Azimuth loads two: see this_copy_runs.
 extern "C" __declspec(dllexport) uint32_t fh2mod_platform_version() { return fh2platform::packed_version(); }
+// 1 in the copy that loads the mods (2.9.4 on): the copy whose fh2mod_car_info answers.
+extern "C" __declspec(dllexport) int fh2mod_platform_runs() { return fh2platform::g_this_copy_runs.load() ? 1 : 0; }
+
+namespace fh2platform {
+namespace {
+// For a DLL that isn't a platform mod, which may ask either copy: the copy that runs answers. A copy that stood
+// down asks it (one of 2.9.4 or later: an older copy that runs has no answer, -1 or 0).
+template <class Fn>
+Fn running_copy_export(const char* name) {
+    for (const Copy& c : platform_copies()) {
+        if (c.mod == g_self) continue;
+        const auto runs = reinterpret_cast<int (*)()>(GetProcAddress(c.mod, "fh2mod_platform_runs"));
+        if (runs && runs() == 1) return reinterpret_cast<Fn>(GetProcAddress(c.mod, name));
+    }
+    return nullptr;
+}
+} // namespace
+} // namespace fh2platform
+
+// car_info and player_car_id (API 13) for DLLs that aren't platform mods (fh2mod.h: FH2CarInfoFn, FH2PlayerCarIdFn).
+extern "C" __declspec(dllexport) int fh2mod_car_info(int32_t car_id, FH2CarInfo* info) {
+    using namespace fh2platform;
+    if (g_this_copy_runs.load()) return car_info(car_id, info);
+    if (const auto other = running_copy_export<FH2CarInfoFn>("fh2mod_car_info")) return other(car_id, info);
+    return -1;
+}
+extern "C" __declspec(dllexport) int32_t fh2mod_player_car_id() {
+    using namespace fh2platform;
+    if (g_this_copy_runs.load()) return player_car_id();
+    if (const auto other = running_copy_export<FH2PlayerCarIdFn>("fh2mod_player_car_id")) return other();
+    return 0;
+}
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     using namespace fh2platform;
@@ -2072,6 +2108,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
             [](LPVOID) -> DWORD {
                 // Another copy of the platform may be loaded too (Azimuth 1.0.1 imports both names).
                 if (!this_copy_runs()) return 0;
+                g_this_copy_runs = true;
                 // azimuth.exe --game=DIR starts the game in DIR, when that's FH2.
                 const fs::path started = command_line_game_folder();
                 g_game         = find_game_mount(g_azimuth, holds_fh2_exe(started) ? started : fs::path{});
@@ -2134,6 +2171,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
                 g_api.format_number     = l10n_format_number;
                 g_api.format_date       = l10n_format_date;
                 fill_ui_api(g_api);
+                fill_car_info_api(g_api);
                 return load_mods(nullptr);
             },
             nullptr, 0, nullptr))

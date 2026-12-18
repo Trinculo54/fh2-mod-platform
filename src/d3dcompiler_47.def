@@ -37,3 +37,7 @@ EXPORTS
     RestartHelper
     ; ours: which copy of the platform runs when Azimuth loads two (platform.cpp)
     fh2mod_platform_version
+    fh2mod_platform_runs
+    ; ours: car_info and player_car_id for DLLs that aren't platform mods (car_info.cpp, platform.cpp)
+    fh2mod_car_info
+    fh2mod_player_car_id

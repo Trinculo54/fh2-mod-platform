@@ -366,6 +366,8 @@
  * category filter of pages opened on one category, at game+0x910F82, 0xCA57E3, 0xCCA885 and 0xCCA961, and
  * the CAR TYPE filter's check of its entries at game+0xC967DB and its test of a car at game+0xDB115D;
  * and for car packs' wheel spacers (when the game reads a database with them), the game's SQLite
- * sqlite3Prepare at game+0x3CDC0 and two places in the car build, game+0x10567FB and 0x1058645. */
+ * sqlite3Prepare at game+0x3CDC0 and two places in the car build, game+0x10567FB and 0x1058645; and for
+ * player_car_id (API 13), every session its code matches, an instruction hook in ForzaCar's update at
+ * game+0x2A9436 (it only reads: others there chain). */
 
 #endif /* FH2GAME_H */

@@ -1,6 +1,6 @@
 # FH2 Mod Platform 2.9.4: release notes
 
-A car pack release on top of 2.9.3, and it has everything in [2.9.3](release-notes-2.9.3.md). Pack cars get a category of their own in the Autoshow and the garages, one for the game they came from, wheel spacers in the upgrade shop, upgrade and maker names of their own, and garage pictures that show the whole car. Nothing more changes for mod makers: the API is 12, as in 2.9.3.
+A car pack release on top of 2.9.3, and it has everything in [2.9.3](release-notes-2.9.3.md). Pack cars get a category of their own in the Autoshow and the garages, one for the game they came from, wheel spacers in the upgrade shop, upgrade and maker names of their own, and garage pictures that show the whole car. For mod makers, API 13 tells a mod which cars came from car packs and where from, with a key that names a car the same on every install, and which car the player is driving.
 
 ## For players
 
@@ -48,10 +48,13 @@ Each one that needs the game's code checks it first. If a place isn't as the pla
 
 ## For mod makers
 
-No new API and no new functions beyond 2.9.3's API 12. The platform hooks some new places in the game's code, each only in a session that needs it, so don't hook them yourself ([game-notes.md](game-notes.md#sites-the-platform-hooks), `include/fh2game.h`):
+**API 13: `car_info` and `player_car_id`** ([api.md](api.md#cars-car_info-and-player_car_id-api-13)). A pack car's Id can differ between installs, since a car gets the Id its pack asks for only when it's free. `car_info` says whether a car is one of the game's or a pack's, and for a pack's which pack, the game it came from, its Id and media name there, the FH2 car it was built on, and a key that's the same on every install (`fh6:bmw_m2comp_20`, `fh2:<media name>` for the game's own): keep that, not the Id, for anything shared between players, such as leaderboards. `player_car_id` gives the Id of the car the player is driving. DLLs that aren't platform mods, such as Extra Options plugins, get both from the platform's DLL as the exports `fh2mod_car_info` and `fh2mod_player_car_id`. Packs say where a car came from with `base`, `fh6`, `source` and the new `source_id` in `pack.ini` ([car-packs.md](car-packs.md#making-a-pack)).
+
+The platform hooks some new places in the game's code, each only in a session that needs it, so don't hook them yourself ([game-notes.md](game-notes.md#sites-the-platform-hooks), `include/fh2game.h`):
 
 - for the Modded category, the four sites that format the category filter of pages opened on one category (game+0x910F82, 0xCA57E3, 0xCCA885, 0xCCA961) and the CAR TYPE filter's check and test (game+0xC967DB, 0xDB115D);
-- for wheel spacers, the game's SQLite `sqlite3Prepare` (game+0x3CDC0) and two places in the car build (game+0x10567FB, 0x1058645).
+- for wheel spacers, the game's SQLite `sqlite3Prepare` (game+0x3CDC0) and two places in the car build (game+0x10567FB, 0x1058645);
+- for `player_car_id`, every session its code matches, ForzaCar's per-frame update at game+0x2A9436 (an instruction hook that only reads; others there chain).
 
 A mod that sets `ThumbnailCamSettings.xml` with `set_file` keeps it: the platform then leaves the file alone and says so in the log.
 

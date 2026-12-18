@@ -16,6 +16,7 @@ Everything is in [`include/fh2mod.h`](../include/fh2mod.h). This page goes throu
 | 10 | 2.9 | text in the game's language, translations, and the UI templates (pop-ups, tips, message boxes, UI sounds and page help) |
 | 11 | 2.9.1 | page texts: a mod's text in one of the game's own pages |
 | 12 | 2.9.3 | `close_menus`, `open_map` and `fast_travel`, a tile's icon, a message box with no Back item, the View button and 128 slots on a page of your own design |
+| 13 | 2.9.4 | `car_info` and `player_car_id`: whether a car came from a car pack, where from, and a key that names it the same on every install |
 
 API 10 only adds members at the end, so a mod built for API 9 or older loads on platform 2.9.0 without a rebuild. A few rules did change in 2.9.0 for every mod: `set_file` refuses the platform's own UI files ([set_file](#set_file-and-clear_file-api-2)), a mod that shouldn't run online is stopped when FH2MP turns out to be online after the mods started ([Online play](#online-play-api-9)), and pop-ups and tips need declaring ([ui_uses](#ui_status-and-ui_uses)).
 
@@ -1289,6 +1290,59 @@ int fast_travel(FH2Mod* mod, const float* at);   /* x, y, z */
 - Both come in at the game's next free-roam update, from any thread: only while the player is driving in free roam (not paused, no menu, no event). A request that can't be done within 5 s is dropped, and the log says so.
 - **How.** Free roam's map event goes through a check in the platform's `pause.xml`, on the same sticky flag as `close_menus`: set (by `fast_travel`, in the update that fires the event), the stateflow goes to `fast_travel.fast_travel_to_position_no_cutscene`; unset, to the map as before. The destination is the game's fast-travel module's position mode. No presses are faked.
 - Both return 1, or 0 in a session where the map button's code or the platform's `pause.xml` couldn't be set up. Check `api_version >= 12` first.
+
+## Cars: car_info and player_car_id (API 13)
+
+```c
+int car_info(int32_t car_id, FH2CarInfo* info);
+int32_t player_car_id(void);
+```
+
+A car pack's car gets an Id from 3000 to 8999, the one its `pack.ini` asks for when that's free, else the next free one ([car-packs.md](car-packs.md#database-rows)). So the same car can have another Id on another player's install, and two players' car 3045 can be two different cars. `car_info` says what a car is: one of the game's, or a pack's, and then which pack, the game it came from, its Id there and the FH2 car it was built on; and a **key** that names the car the same way on every install. Anything kept or shared between players (a leaderboard, a record of lap times, a setting for one car) should use the key, not the Id.
+
+- **`car_info`** fills `info` and returns 1 for a car pack's car, 0 for one of the game's own (and for one another mod adds with its SQL), and -1 for an Id the game's database hasn't got. Set `info->size = sizeof(FH2CarInfo)` first; the platform fills no more than that and sets `size` to what it filled, so a mod built against a later, longer `FH2CarInfo` still works. What it knows comes from the database the game reads, which is built once every mod's `fh2mod_init` has returned: until then (from `fh2mod_init`, say) it returns -1. Call `wait_for_mods` from a thread of your own, then ask. From any thread; it never calls into the game.
+- **`player_car_id`** gives the Id of the car the player is driving, noted as the game updates it each frame. It's 0 until the player's car has first been driven (on the title screen, say), and in a session where the game's code for it isn't as expected, which the log says ("Car info"). After a change of car it's the new one once that car moves on the road; in the menus and photo mode it's the car last driven. From any thread.
+
+`FH2CarInfo` (text is UTF-8, `""` where there's none):
+
+| Member | What it is |
+|---|---|
+| `size` | Set to `sizeof(FH2CarInfo)` before asking. |
+| `car_id` | The Id asked about. |
+| `from_pack` | 1 for a car pack's car. |
+| `source_id` | A pack car's Id in the game it came from (its `pack.ini` `source_id`), else 0. |
+| `base_id` | The Id of the FH2 car a pack car was built on (its `base`), else 0. |
+| `key` | The car's key: `fh2:<media name>` for one of the game's cars; for a pack's, `<game>:<media name there>` when its `pack.ini` names the car it was made from (`fh6:bmw_m2comp_20`, `fh5:acu_nsx_16`, `fm:acu_6_arx05_20`), else `pack:<media name>`. Lower case. Two packs that convert the same car give it the same key. |
+| `media` | The car's `Data_Car.MediaName`. |
+| `pack` | A pack car's folder in `fh2-cars`. |
+| `game` | Where a pack car came from: `fh6`, `fh5`, `fm`, or `""` for a pack made by hand; `fh2` for the game's own cars. |
+| `source` | A pack car's `source` as its `pack.ini` has it (an FH6 mod's name, say). |
+| `source_media` | Its media name in the game it came from (`pack.ini`'s `fh6`). |
+| `base` | The media name of the FH2 car it was built on. |
+| `name` | A pack car's name, as the MODS tab shows it. |
+
+```c
+static DWORD WINAPI board_thread(void* p) {
+    const FH2ModApi* api = p;
+    if (api->api_version < 13 || !api->wait_for_mods(INFINITE)) return 0;
+    FH2CarInfo car = {sizeof car};
+    if (api->car_info(api->player_car_id(), &car) >= 0)
+        api->log(g_mod, car.key);   /* "fh6:bmw_m2comp_20", the same on every install */
+    return 0;
+}
+```
+
+**From a DLL that isn't a platform mod** (an Extra Options plugin, say), the platform's DLL exports the same two as `fh2mod_car_info` and `fh2mod_player_car_id` (from 2.9.4; `FH2CarInfoFn` and `FH2PlayerCarIdFn` in `fh2mod.h`). The platform may be loaded as `DWrite.dll`, `d3dcompiler_47.dll` or both; either one answers:
+
+```c
+HMODULE platform = GetModuleHandleW(L"DWrite.dll");
+FH2CarInfoFn car_info = platform ? (FH2CarInfoFn)GetProcAddress(platform, "fh2mod_car_info") : NULL;
+if (!car_info && (platform = GetModuleHandleW(L"d3dcompiler_47.dll")))
+    car_info = (FH2CarInfoFn)GetProcAddress(platform, "fh2mod_car_info");
+/* NULL: no platform, or one older than 2.9.4 */
+```
+
+The same timing applies: -1 until the database is built, a few seconds after the game starts. **How it works:** the table is read from the database the game reads, joined with each pack's `pack.ini`. The player's car comes from an instruction hook in ForzaCar's per-frame update (game+0x2A9436), which reads the car's kind (+0x4D08, 0 for the local player's) and its Id (+0x118, its CarInit's model), and nothing else; it's checked against the exe on disk, and left out with a log line if it doesn't match.
 
 ## Crash reports
 

@@ -276,8 +276,14 @@ void read_pack_ini(CarPack& pack) {
             pack.wanted_ids.push_back(narrow(buf));
             GetPrivateProfileStringW(s, L"fh6", L"", buf, 1024, ini.c_str());
             const bool has_fh6 = buf[0] != 0;
+            pack.source_media.push_back(narrow(buf));
             GetPrivateProfileStringW(s, L"source", L"", buf, 1024, ini.c_str());
             pack.games.push_back(pack_car_game(narrow(buf), has_fh6));
+            pack.sources.push_back(ini_text(buf));
+            GetPrivateProfileStringW(s, L"base", L"", buf, 1024, ini.c_str());
+            pack.bases.push_back(narrow(buf));
+            GetPrivateProfileStringW(s, L"source_id", L"", buf, 1024, ini.c_str());
+            pack.source_ids.push_back(narrow(buf));
             CarPack::EngineSound es;
             es.car = car;
             GetPrivateProfileStringW(s, L"engine_sound", L"", buf, 1024, ini.c_str());

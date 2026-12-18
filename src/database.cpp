@@ -35,6 +35,7 @@
 // exactly that one, so the database is built there as before.
 #include "car_buckets.hpp"
 #include "car_ids.hpp"
+#include "car_info.hpp"
 #include "db_guards.hpp"
 #include "platform.hpp"
 #include "spacers.hpp"
@@ -1712,6 +1713,52 @@ static void build_override(const Files& f, const std::vector<Sql>& sources) {
     plog("database: wrote the game database with changes from " + std::to_string(applied) + " mod(s)");
 }
 
+// car_info's table (car_info.hpp): every Data_Car row of the database the game reads, those of a pack's car (its
+// [car <media name>] in pack.ini) with what pack.ini says of it. A pack left out has no rows there, so isn't one.
+static std::vector<CarInfoRow> car_info_rows(sqlite3* db) {
+    std::vector<CarInfoRow> rows;
+    std::map<std::string, int32_t> ids;   // lower-case media name -> Id
+    sqlite3_stmt* q = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT Id, MediaName FROM Data_Car", -1, &q, nullptr) == SQLITE_OK)
+        while (sqlite3_step(q) == SQLITE_ROW) {
+            const auto* m = reinterpret_cast<const char*>(sqlite3_column_text(q, 1));
+            CarInfoRow r;
+            r.id    = sqlite3_column_int(q, 0);
+            r.media = m ? m : "";
+            ids[lower_ascii(r.media)] = r.id;
+            rows.push_back(std::move(r));
+        }
+    sqlite3_finalize(q);
+    struct Of {
+        const CarPack* pack;
+        std::size_t i;
+    };
+    std::map<std::string, Of> pack_cars;
+    for (const CarPack& p : car_packs())
+        if (!p.left_out)
+            for (std::size_t i = 0; i < p.cars.size(); ++i) pack_cars.emplace(lower_ascii(p.cars[i]), Of{&p, i});
+    const auto at = [](const std::vector<std::string>& v, std::size_t i) { return i < v.size() ? v[i] : std::string{}; };
+    std::size_t n = 0;
+    for (CarInfoRow& r : rows) {
+        const auto it = pack_cars.find(lower_ascii(r.media));
+        if (it == pack_cars.end()) continue;
+        const CarPack& p = *it->second.pack;
+        const std::size_t i = it->second.i;
+        r.from_pack    = true;
+        r.pack         = p.name;
+        r.name         = at(p.car_names, i);
+        r.game         = at(p.games, i);
+        r.source       = at(p.sources, i);
+        r.source_media = at(p.source_media, i);
+        r.source_id    = parse_source_id(at(p.source_ids, i));
+        r.base         = at(p.bases, i);
+        if (const auto b = ids.find(lower_ascii(r.base)); !r.base.empty() && b != ids.end()) r.base_id = b->second;
+        ++n;
+    }
+    plog("database: car_info knows " + std::to_string(rows.size()) + " car(s), " + std::to_string(n) + " of them from car packs");
+    return rows;
+}
+
 // The categories the platform made (add_modded_bucket) in the database the game reads, from the last build: each one's
 // Id and its cars' Ids, in order, Modded first (none without it).
 static std::mutex g_modded_mu;
@@ -1740,6 +1787,7 @@ void apply_database(const std::vector<FH2Mod*>& mods) {
             }
         sqlite3_finalize(q);
         modded.erase(std::remove_if(modded.begin(), modded.end(), [](const ModdedCars& b) { return b.cars.empty(); }), modded.end());
+        set_car_info_rows(car_info_rows(db));   // car_info (API 13): every car the game reads, and which packs added
     }
     sqlite3_close(db);
     std::scoped_lock m{g_modded_mu};
