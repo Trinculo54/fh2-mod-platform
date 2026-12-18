@@ -50,6 +50,7 @@
 #include "car_buckets.hpp"   // pack_car_game
 #include "car_ids.hpp"
 #include "garage_cameras.hpp"
+#include "game.hpp"
 #include "platform.hpp"
 #include "sound_strings.hpp"
 #include "text.hpp"
@@ -485,7 +486,7 @@ std::string mirror_name(const std::string& name, std::size_t index) {
 
 } // namespace
 
-fs::path temp_drive() { return azimuth_dir() / L"data" / L"titles" / L"1A96545B" / L"tmp"; }
+fs::path temp_drive() { return title_dir() / L"tmp"; }
 
 std::string temp_drive_spelling(const fs::path& folder) {
     std::error_code ec;
@@ -505,6 +506,7 @@ NoLayer instance_layer_missing() {
     static const NoLayer why = [] {
         std::error_code ec;
         if (game_mount().empty()) return NoLayer::no_game;
+        if (game_is_ff() && !ff_track_path_known()) return NoLayer::fast_furious;
         // Extra Options counted as loaded under Wine (extra_options_expected) mounts mediaoverride, not this layer.
         if (!extra_options_dir().empty() || extra_options_expected()) return NoLayer::extra_options;
         if (!fs::is_directory(temp_drive().parent_path(), ec)) return NoLayer::no_titles;
@@ -572,7 +574,7 @@ std::size_t json_value(const std::string& t, const std::string& key, std::size_t
 int packs_in_fh2_cars() {
     std::error_code ec;
     int n = 0;
-    for (const auto& e : fs::directory_iterator(azimuth_dir() / "fh2-cars", ec))
+    for (const auto& e : fs::directory_iterator(cars_dir(), ec))
         n += e.is_directory(ec) && fs::is_directory(e.path() / "media", ec);
     return n;
 }
@@ -826,7 +828,7 @@ std::mutex g_outcome_mu;
 } // namespace
 
 void note_eo_packs_outcome(const std::string& outcome, const std::string& why) {
-    const fs::path f = azimuth_dir() / "fh2-mods" / "platform-eo-packs.txt";
+    const fs::path f = mods_dir() / "platform-eo-packs.txt";
     std::scoped_lock lk{g_outcome_mu};
     std::error_code ec;
     if (outcome.empty()) {
@@ -1284,7 +1286,7 @@ void prepare_car_packs() {
     else
         fs::create_directories(instance_media(), ec);
     g_packs.clear();
-    const fs::path root = azimuth_dir() / "fh2-cars";
+    const fs::path root = cars_dir();
     for (const auto& e : fs::directory_iterator(root, ec)) {
         if (!e.is_directory(ec) || !fs::is_directory(e.path() / "media", ec)) continue;
         g_packs.push_back({narrow(e.path().filename().wstring()), e.path(), e.path() / "media", {}, {}, {}, {}, {}});
@@ -1342,7 +1344,7 @@ void write_engine_synths() {
             text += "PG_" + es.sound + "\tPG_" + es.base + "\t" + narrow(synth.parent_path().wstring()) + "\t" +
                     narrow(synth.stem().wstring()) + "\t" + pack.name + "\t" + es.car + "\r\n";
         }
-    const fs::path out = azimuth_dir() / "fh2-mods" / "platform-engine-synths.txt";
+    const fs::path out = mods_dir() / "platform-engine-synths.txt";
     std::error_code ec;
     if (text.empty()) {
         if (fs::remove(out, ec))

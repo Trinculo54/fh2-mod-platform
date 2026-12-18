@@ -10,6 +10,10 @@
 //                           written, and Azimuth isn't held for those looks
 //   title_gate_test alone   only FH2 set up: the mod loads as Azimuth starts, with no game mapped
 //   title_gate_test told --skip-launcher   FH2 and FH3 set up, Azimuth told to start FH2: as alone
+//   title_gate_test ff      FH2 and Fast & Furious set up, Fast & Furious picked: the copy of the mod in fh2ff-mods
+//                           loads (held as in fh2), the one in fh2-mods never does, and the log moves to fh2ff-mods
+// The mod is in both fh2-mods and fh2ff-mods; the second copy's files are ff-gate-*.txt. Until the pick, the log is
+// fh2-mods\platform.log, as it was before games had mods folders of their own.
 #include <windows.h>
 
 #include <cstdio>
@@ -23,11 +27,12 @@ namespace {
 
 constexpr DWORD kFh2Stamp = 0x565501ED, kFh2Size = 0x3A18000;
 constexpr DWORD kFh3Stamp = 0x5B16ECCA, kFh3Size = 0x5495000;
+constexpr DWORD kFfStamp = 0x55B62FDE, kFfSize = 0x3A89000;
 
 bool exists(const char* name) { return GetFileAttributesA(name) != INVALID_FILE_ATTRIBUTES; }
 
-std::string platform_log() {
-    std::ifstream f("fh2-mods\\platform.log", std::ios::binary);
+std::string platform_log(const char* folder = "fh2-mods") {
+    std::ifstream f(std::string(folder) + "\\platform.log", std::ios::binary);
     return {std::istreambuf_iterator<char>(f), {}};
 }
 
@@ -74,13 +79,16 @@ void write_exe(const char* folder, DWORD stamp, DWORD size) {
 int main(int argc, char** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     const std::string which = argc > 1 ? argv[1] : "";
-    const bool shared = which != "alone";
+    const bool shared = which != "alone", ff = which == "ff";
     CreateDirectoryA("data", nullptr);
     write_exe("FH2", kFh2Stamp, kFh2Size);
     write_exe("FH3", kFh3Stamp, kFh3Size);
+    write_exe("FF", kFfStamp, kFfSize);
     std::ofstream("data\\azimuth.ini")
         << "[launcher]\ngame=1a96545b\n[title-1a96545b]\nfolder=FH2\nname=Forza Horizon 2\n"
-        << (shared ? "[title-4ce1dfab]\nfolder=FH3\nname=Forza Horizon 3\n" : "");
+        << (ff       ? "[title-5a9771a4]\nfolder=FF\nname=Forza Horizon 2 Presents Fast & Furious\n"
+            : shared ? "[title-4ce1dfab]\nfolder=FH3\nname=Forza Horizon 3\n"
+                     : "");
     const bool update = which == "update";
     if (update) {
         // a game folder with string tables to write (none here: Main.str is written for no language, which is enough),
@@ -105,13 +113,13 @@ int main(int argc, char** argv) {
     if (!wait_for([] { return platform_log().find("so no mod is loaded until a game is picked") != std::string::npos; }))
         finish(which.c_str(), 4, "");
     Sleep(300); // long enough for a mod to have loaded, if the gate let one
-    if (exists("gate-dllmain.txt")) finish(which.c_str(), 5, "");
+    if (exists("gate-dllmain.txt") || exists("ff-gate-dllmain.txt")) finish(which.c_str(), 5, "");
 
-    const DWORD size = fh2 ? kFh2Size : kFh3Size;
+    const DWORD size = fh2 ? kFh2Size : ff ? kFfSize : kFh3Size;
     auto* image      = static_cast<unsigned char*>(
         VirtualAlloc(reinterpret_cast<void*>(0x140000000ull), size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     if (!image) finish(which.c_str(), 6, "");
-    game_header(image, fh2 ? kFh2Stamp : kFh3Stamp, size);
+    game_header(image, fh2 ? kFh2Stamp : ff ? kFfStamp : kFh3Stamp, size);
     DWORD old = 0;
     const ULONGLONG t0 = GetTickCount64();
     if (!VirtualProtect(image + 0x1000, 0x1000, PAGE_EXECUTE_READ, &old)) finish(which.c_str(), 7, "");
@@ -124,6 +132,7 @@ int main(int argc, char** argv) {
             log.find("ms later; the game starts") == std::string::npos ||
             log.find("title gate: Forza Horizon 2 was picked; loading the mods") == std::string::npos)
             finish(which.c_str(), 9, "");
+        if (exists("ff-gate-dllmain.txt")) finish(which.c_str(), 18, "");
         if (update) {
             const ULONGLONG held    = GetTickCount64() - t0;
             const std::size_t found = log.find("[GateUpdate] update available: v9.9.9");
@@ -139,10 +148,21 @@ int main(int argc, char** argv) {
         }
         finish(which.c_str(), 0, "the mod loaded once FH2 was picked, and Azimuth was held until it had started");
     }
-    if (!wait_for([] { return platform_log().find("not Forza Horizon 2: no mods are loaded") != std::string::npos; }))
+    if (ff) {
+        if (!exists("ff-gate-init.txt")) finish(which.c_str(), 19, "");
+        if (exists("gate-dllmain.txt")) finish(which.c_str(), 20, "");
+        if (platform_log("fh2ff-mods").find("title gate: Forza Horizon 2 Presents Fast & Furious was picked; loading the "
+                                            "mods from fh2ff-mods") == std::string::npos ||
+            platform_log("fh2ff-mods").find("so no mod is loaded until a game is picked") == std::string::npos)
+            finish(which.c_str(), 21, "");
+        if (platform_log().find("Fast & Furious was picked: this session's log is") == std::string::npos)
+            finish(which.c_str(), 22, "");
+        finish(which.c_str(), 0, "the mod in fh2ff-mods loaded once Fast & Furious was picked, and not the one in fh2-mods");
+    }
+    if (!wait_for([] { return platform_log().find("not a game the platform serves: no mods are loaded") != std::string::npos; }))
         finish(which.c_str(), 10, "");
     Sleep(300);
-    if (exists("gate-dllmain.txt") || exists("gate-init.txt") || GetModuleHandleA("GateMod.dll"))
+    if (exists("gate-dllmain.txt") || exists("gate-init.txt") || exists("ff-gate-dllmain.txt") || GetModuleHandleA("GateMod.dll"))
         finish(which.c_str(), 11, "");
     if (platform_log().find("Forza Horizon 3 (title 4ce1dfab)") == std::string::npos) finish(which.c_str(), 12, "");
     finish(which.c_str(), 0, "another game was picked, and the mod's DLL was never loaded");

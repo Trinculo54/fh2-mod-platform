@@ -5,6 +5,7 @@
 // The hook only goes in when the database the game reads has PlatformCarBuckets, since the filter it gives asks it.
 // With Extra Options, the packs can still be lost after that (car_packs_lost): the game then reads the database
 // without them, and the hook leaves the game's own filter.
+#include "game.hpp"
 #include "car_buckets.hpp"
 
 #include "platform.hpp"
@@ -30,7 +31,10 @@ FH2Mod make_owner() {
 }
 FH2Mod g_owner = make_owner();   // owns the hooks; never registered
 const FH2ModApi* g_api = nullptr;
-uintptr_t g_game = 0;              // the game's base, once its code is there
+// The game's "CarBucket", its has-column function and the row type its check skips, in the running game (game_at)
+const char* g_bucket_column = nullptr;
+bool (*g_has_column)(void*, const char*) = nullptr;
+const void* g_row_skip = nullptr;
 
 // On the game's UI thread, before "lea rcx, [rsp+0x30]": rdx holds the filter's text.
 void on_filter(FH2Context* ctx, void*) {
@@ -43,7 +47,7 @@ void on_filter(FH2Context* ctx, void*) {
 void on_shown(FH2Context* ctx, void*) {
     if (eo_packs_lost()) return;
     auto* entry = reinterpret_cast<uint8_t*>(ctx->rsi);   // the entry + 0x10: its column's name, then its value
-    if (*reinterpret_cast<const char* const*>(entry) != reinterpret_cast<const char*>(g_game + kRvaCarBucketColumn)) return;
+    if (*reinterpret_cast<const char* const*>(entry) != g_bucket_column) return;
     const auto all = modded_cars();
     const auto it  = std::find_if(all.begin(), all.end(), [&](const ModdedCars& b) { return b.bucket == *reinterpret_cast<const int32_t*>(entry + 8); });
     if (it == all.end()) return;
@@ -51,12 +55,12 @@ void on_shown(FH2Context* ctx, void*) {
     auto* page = *reinterpret_cast<uint8_t**>(ctx->r15);
     auto* list = page ? *reinterpret_cast<uint8_t**>(page + 0x428) : nullptr;
     if (!list) return;
-    const auto has_column = reinterpret_cast<bool (*)(void*, const char*)>(g_game + kRvaHasColumn);
+    const auto has_column = g_has_column;
     const char* column    = has_column(list, "CarId") ? "CarId" : has_column(list, "Id") ? "Id" : nullptr;
     if (!column) return;
     auto* counter = list + 0x30;
     const int n   = reinterpret_cast<int (*)(void*)>((*reinterpret_cast<void***>(counter))[0x48 / 8])(counter);
-    const void* skip = reinterpret_cast<const void*>(g_game + kRvaRowSkipType);
+    const void* skip = g_row_skip;
     for (int i = 0; i < n; ++i) {
         // as the game's check, read again for each row
         auto* rows = *reinterpret_cast<void***>(*reinterpret_cast<uint8_t**>(*reinterpret_cast<uint8_t**>(list + 0x50) + 0x28) + 0x28);
@@ -79,7 +83,7 @@ void on_shown(FH2Context* ctx, void*) {
 void on_match(FH2Context* ctx, void*) {
     if (eo_packs_lost()) return;
     const auto* node = reinterpret_cast<const uint8_t*>(ctx->rbx);
-    if (*reinterpret_cast<const char* const*>(node + 0x20) != reinterpret_cast<const char*>(g_game + kRvaCarBucketColumn)) return;
+    if (*reinterpret_cast<const char* const*>(node + 0x20) != g_bucket_column) return;
     const auto* first = *reinterpret_cast<const int32_t* const*>(node + 0x28);
     const auto* last  = *reinterpret_cast<const int32_t* const*>(node + 0x30);
     if (first == last) return;
@@ -110,12 +114,25 @@ void start_thread() {
         return;
     }
     const auto at = reinterpret_cast<uintptr_t>(base);
-    g_game        = at;
+    // In Fast & Furious, at its own offsets for FH2's (game.hpp), when it has them all.
+    {
+        bool mapped = game_rvas({kRvaCarBucketColumn, kRvaHasColumn, kRvaRowSkipType, kBucketShownSite, kBucketMatchSite});
+        for (const uint32_t s : kBucketFilterSites) mapped = mapped && game_rvas({s + kBucketFilterHookOffset});
+        for (std::size_t i = 0; i < kBucketCodeCheckCount; ++i) mapped = mapped && game_rvas({kBucketCodeChecks[i].rva});
+        if (!mapped) {
+            log_line(g_owner.name, std::string("off: the bucket filter's code has no counterpart in ") + game().name +
+                                       "; the packs' cars are in their own categories only");
+            return;
+        }
+    }
+    g_bucket_column = reinterpret_cast<const char*>(game_at(at, kRvaCarBucketColumn));
+    g_has_column    = reinterpret_cast<bool (*)(void*, const char*)>(game_at(at, kRvaHasColumn));
+    g_row_skip      = reinterpret_cast<const void*>(game_at(at, kRvaRowSkipType));
     for (std::size_t i = 0; i < kBucketCodeCheckCount; ++i) {
         const GuardCodeCheck& c = kBucketCodeChecks[i];
         uint8_t want[256];
         const std::size_t n = guard_parse_hex(c.hex, want, sizeof want);
-        if (!n || !disk_bytes_equal(reinterpret_cast<const void*>(at + c.rva), want, n)) {
+        if (!n || !disk_bytes_equal(reinterpret_cast<const void*>(game_at(at, c.rva)), want, n)) {
             char b[256];
             std::snprintf(b, sizeof b, "off: game+0x%X (%s) doesn't match the exe on disk; the packs' cars are in their own "
                                        "categories only", static_cast<unsigned>(c.rva), c.what);
@@ -127,19 +144,19 @@ void start_thread() {
     bool all = true;
     for (std::size_t i = 0; i < std::size(kBucketFilterSites) && all; ++i) {
         h[i] = g_api->hook_instruction(&g_owner, "the Autoshow's and garages' bucket filter (Modded)",
-                                       reinterpret_cast<void*>(at + kBucketFilterSites[i] + kBucketFilterHookOffset), &on_filter, nullptr);
+                                       reinterpret_cast<void*>(game_at(at, kBucketFilterSites[i] + kBucketFilterHookOffset)), &on_filter, nullptr);
         all  = h[i] && g_api->enable_hooks(&g_owner, h[i]);
     }
     if (all) {
         FH2Hook*& shown = h[std::size(kBucketFilterSites)];
         shown = g_api->hook_instruction(&g_owner, "the category filter's entries (Modded shown)",
-                                        reinterpret_cast<void*>(at + kBucketShownSite), &on_shown, nullptr);
+                                        reinterpret_cast<void*>(game_at(at, kBucketShownSite)), &on_shown, nullptr);
         all   = shown && g_api->enable_hooks(&g_owner, shown);
     }
     if (all) {
         FH2Hook*& match = h[std::size(kBucketFilterSites) + 1];
         match = g_api->hook_instruction(&g_owner, "the category filter's test of a car (Modded matches)",
-                                        reinterpret_cast<void*>(at + kBucketMatchSite), &on_match, nullptr);
+                                        reinterpret_cast<void*>(game_at(at, kBucketMatchSite)), &on_match, nullptr);
         all   = match && g_api->enable_hooks(&g_owner, match);
     }
     if (!all) {

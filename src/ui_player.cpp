@@ -25,6 +25,7 @@
 #include "ui_player.hpp"
 
 #include "lang.hpp"
+#include "game.hpp"
 #include "platform.hpp"
 #include "popup_queue.hpp"
 #include "popups.hpp"
@@ -59,7 +60,7 @@ std::mutex g_mu;
 std::map<std::wstring, bool> g_mod_on;   // [mods]: each mod's "Pop-ups" row by its DLL's file name, lower case
 std::mutex g_write_mu;                   // one write of the file at a time
 
-fs::path ini_path() { return azimuth_dir() / L"fh2-mods" / L"platform-popups.ini"; }
+fs::path ini_path() { return mods_dir() / L"platform-popups.ini"; }
 
 std::wstring lower(std::wstring s) {
     for (wchar_t& c : s) c = static_cast<wchar_t>(std::towlower(c));

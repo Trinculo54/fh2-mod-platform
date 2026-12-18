@@ -46,6 +46,8 @@ run_layout() {   # run_layout mediaoverride|own
     # the game exe where Azimuth has it, for the phases that map it (the platform reads its code from there)
     [ -n "$game_exe" ] && ln -s "$game_exe" "$dir/FH2/Mount/forza_durango_release_final.exe"
     cp "$en" "$dir/FH2/Mount/media/Stripped/StringTables/EN.zip"
+    # a zip in media for TestMod's read_game_file (API 14), which reads zips there only
+    cp "$en" "$dir/FH2/Mount/media/TestRead.zip"
     cp "$en" "$dir/FH2/Mount/media/Stripped/StringTables/PL.zip"
     cp "$en" "$dir/FH2/Mount/media/Stripped/StringTables/br.zip"
     # Translations (API 10): Polish last time, and a Brazilian Portuguese file for TestMod that wins
@@ -61,8 +63,10 @@ run_layout() {   # run_layout mediaoverride|own
         cp "$FH2_MEDIA/UI.zip" "$FH2_MEDIA/stateflow.zip" "$dir/FH2/Mount/media/"
     fi
     cd "$dir"
+    # ZzEarlyMod (API 14): started first, and its at_code_ready call crashes; in "full" only.
+    cp "$b/ZzEarlyMod.dll" fh2-mods/
     wine azimuth.exe full "${exe[@]}"
-    rm fh2-mods/TestMod.dll
+    rm fh2-mods/TestMod.dll fh2-mods/ZzEarlyMod.dll
     wine azimuth.exe removed
     # The cues about where mod settings are (platform 2.9.0), told from fh2-mods\platform-seen.txt: an older platform
     # ran here (platform-mods.txt there, platform-seen.txt not); then OfflineMod added once the welcome has had its
@@ -215,6 +219,9 @@ if command -v python3 > /dev/null; then
     python3 -I "$root/tools/l10n/po2inc.py" --check "$root/tests/l10n/test_mod_l10n.inc" test_mod_translations \
         "$root/tests/l10n/pl.po" "$root/tests/l10n/pt_BR.po" 2> /dev/null
     echo "ok   tools/l10n: TestMod's .pot and .inc are up to date"
+    # Every FH2 offset the sources use has its Fast & Furious row in src/ff_offsets.inc (or is listed as not found
+    # there): a new game site needs tools/port/make_offsets.py run with both exes.
+    python3 -I "$root/tools/port/make_offsets.py" --check "$root"
     # po2inc.py reads a file named with a region the game doesn't use as the game's language (pl_PL.po as pl,
     # zh_TW.po as zh-Hant), leaves out one no language looks for (es_AR.po) and an entry with a control character,
     # warns about a header whose nplurals isn't the platform's, and stops at a file that isn't UTF-8, as the platform does

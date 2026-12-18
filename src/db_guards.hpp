@@ -57,7 +57,8 @@ inline constexpr uintptr_t kTableEnd         = 0x70;
 using GuardReadFn = bool (*)(uintptr_t at, void* out, std::size_t n);
 
 enum class Powertrain { known, missing, unreadable };
-Powertrain powertrain_lookup(GuardReadFn read, uintptr_t game_base, uint32_t id);
+// `cache_slot`: the game's pointer to its car database cache (game+kRvaCarDbCache in FH2; the running game's own).
+Powertrain powertrain_lookup(GuardReadFn read, uintptr_t cache_slot, uint32_t id);
 
 // ---- the code the guard relies on -------------------------------------------------------------------------------
 

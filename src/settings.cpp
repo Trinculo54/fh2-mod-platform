@@ -39,6 +39,7 @@
 #include "l10n.hpp"
 #include "lang.hpp"
 #include "page_guard.hpp"
+#include "game.hpp"
 #include "platform.hpp"
 #include "popups.hpp"
 #include "seen.hpp"
@@ -89,8 +90,13 @@ bool readable(const void* p, std::size_t n) {
 }
 
 bool code_matches(uintptr_t rva, const uint8_t* expect, std::size_t n) {
-    return readable(reinterpret_cast<void*>(g_base + rva), n) &&
-           std::memcmp(reinterpret_cast<void*>(g_base + rva), expect, n) == 0;
+    const auto* at = reinterpret_cast<void*>(game_at(g_base, rva));
+    if (!readable(at, n)) return false;
+    if (game_code_like(at, expect, n)) return true;
+    // A function another mod hooked through the platform first (FH2 Mouse & Keyboard's Settings tile hooks the tiles'
+    // wiring too): its start is the hook's jump now, and the platform's own hook there chains with it. The game's code
+    // is what counts then, as the exe on disk has it.
+    return function_hooked_at(at) && disk_bytes_equal(at, expect, n);
 }
 
 // ---- the rows -------------------------------------------------------------------------
@@ -195,6 +201,9 @@ constexpr GameTile kTiles[] = {
 const char* const kTileOnlyThere[] = {"Open it from Pause > PROGRESS > ACHIEVEMENTS, or the PORSCHE tab's ACHIEVEMENTS tile.",
                                       "Open it from Pause > COMMUNITY > FORZA HUB."};
 const char* const kTileToo[]       = {"Pause > PROGRESS > ACHIEVEMENTS opens it too.", "Pause > COMMUNITY > FORZA HUB opens it too."};
+// Fast & Furious (2.10.0): no PORSCHE tab, and FORZA HUB is on HOME
+const char* const kFFTileOnlyThere[] = {"Open it from Pause > PROGRESS > ACHIEVEMENTS.", "Open it from Pause > HOME > FORZA HUB."};
+const char* const kFFTileToo[]       = {"Pause > PROGRESS > ACHIEVEMENTS opens it too.", "Pause > HOME > FORZA HUB opens it too."};
 constexpr std::size_t kTileCount = sizeof kTiles / sizeof kTiles[0];
 // the page in g_pages that has each tile, or -1 (guarded by g_mu)
 std::array<int, kTileCount> g_tile_page = [] {
@@ -287,11 +296,11 @@ uint8_t* g_notice_desc = nullptr;    // FH2Mod_RestartNotice
 // obj, value), +0x40 name, +0x48 value type (the model's, an int, unless given), +0x50 flags.
 // Sliders copy a float property instead.
 uint8_t* new_descriptor(const char* name, void* getter, void* setter, void* type, uintptr_t model_rva = RVA_MODEL_PROPERTY) {
-    uint8_t* model = reinterpret_cast<AccessorFn>(g_base + model_rva)();
+    uint8_t* model = reinterpret_cast<AccessorFn>(game_at(g_base, model_rva))();
     if (!model || !readable(model, 0x58)) return nullptr;
     auto* d = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     if (!d) return nullptr;
-    reinterpret_cast<ObjectCtorFn>(g_base + RVA_OBJECT_CTOR)(d);
+    reinterpret_cast<ObjectCtorFn>(game_at(g_base, RVA_OBJECT_CTOR))(d);
     std::memcpy(d, model, 8);                                            // vtable
     *reinterpret_cast<int32_t*>(d + 0x10) += 1 << 20;                    // never freed
     *reinterpret_cast<void**>(d + 0x28) = getter;
@@ -308,7 +317,7 @@ uint8_t* new_descriptor(const char* name, void* getter, void* setter, void* type
 
 void notify_changed(void* obj, void* desc) {
     __try {
-        reinterpret_cast<NotifyFn>(g_base + RVA_NOTIFY_PROP)(obj, desc);
+        reinterpret_cast<NotifyFn>(game_at(g_base, RVA_NOTIFY_PROP))(obj, desc);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -333,11 +342,11 @@ void** __cdecl row_get(void** out, void* desc, void*) {
     *out   = nullptr;
     if (r && r->slider) {
         float f = r->fvalue.load();
-        reinterpret_cast<BoxFloatFn>(g_base + RVA_BOX_FLOAT)(out, &f);
+        reinterpret_cast<BoxFloatFn>(game_at(g_base, RVA_BOX_FLOAT))(out, &f);
         return out;
     }
     int v = r ? r->value.load() : 0;
-    reinterpret_cast<BoxIntFn>(g_base + RVA_BOX_INT)(out, &v);
+    reinterpret_cast<BoxIntFn>(game_at(g_base, RVA_BOX_INT))(out, &v);
     return out;
 }
 
@@ -431,7 +440,7 @@ void __cdecl row_set(void* desc, void* obj, uint8_t* value) {
 void** __cdecl notice_get(void** out, void*, void*) {
     bool v = restart_pending();
     *out   = nullptr;
-    reinterpret_cast<BoxBoolFn>(g_base + RVA_BOX_BOOL)(out, &v);
+    reinterpret_cast<BoxBoolFn>(game_at(g_base, RVA_BOX_BOOL))(out, &v);
     return out;
 }
 void __cdecl notice_set(void*, void*, uint8_t*) {}
@@ -453,7 +462,7 @@ uint8_t* g_selected_desc = nullptr;
 void** __cdecl selected_get(void** out, void*, void*) {
     int v = g_selected.load();
     *out  = nullptr;
-    reinterpret_cast<BoxIntFn>(g_base + RVA_BOX_INT)(out, &v);
+    reinterpret_cast<BoxIntFn>(game_at(g_base, RVA_BOX_INT))(out, &v);
     return out;
 }
 void __cdecl selected_set(void*, void* obj, uint8_t* value) {
@@ -476,7 +485,7 @@ uint8_t* g_view_selected_desc = nullptr;
 void** __cdecl view_selected_get(void** out, void*, void*) {
     int v = g_view_selected.load();
     *out  = nullptr;
-    reinterpret_cast<BoxIntFn>(g_base + RVA_BOX_INT)(out, &v);
+    reinterpret_cast<BoxIntFn>(game_at(g_base, RVA_BOX_INT))(out, &v);
     return out;
 }
 void __cdecl view_selected_set(void*, void*, uint8_t* value) {
@@ -531,7 +540,7 @@ void** __cdecl view_get(void** out, void* desc, void* obj) {
     for (int k = 0; k < kMaxViews; ++k)
         if (g_help_bar_desc[k] == desc) v = now == k;
     *out = nullptr;
-    reinterpret_cast<BoxBoolFn>(g_base + RVA_BOX_BOOL)(out, &v);
+    reinterpret_cast<BoxBoolFn>(game_at(g_base, RVA_BOX_BOOL))(out, &v);
     return out;
 }
 void __cdecl view_set(void*, void*, uint8_t*) {}
@@ -554,7 +563,7 @@ uint8_t* flag_descriptor(uint8_t*& slot, const std::string& name) {
     if (!slot) {
         static std::deque<std::string> names;   // the descriptor keeps the pointer
         names.push_back(name);
-        void* bool_type = reinterpret_cast<TypeFn>(g_base + RVA_BOOL_TYPE)(0);
+        void* bool_type = reinterpret_cast<TypeFn>(game_at(g_base, RVA_BOOL_TYPE))(0);
         slot = new_descriptor(names.back().c_str(), reinterpret_cast<void*>(&view_get), reinterpret_cast<void*>(&view_set), bool_type);
     }
     return slot;
@@ -594,8 +603,8 @@ std::string badge_text(int kind) {
 void** __cdecl badge_get(void** out, void* desc, void* obj) {
     *out = nullptr;
     if (!g_badge_strings) {
-        reinterpret_cast<void (*)(void*, const char*, int)>(g_base + 0x1663220)(g_badge_on, "!", -1);
-        reinterpret_cast<void (*)(void*, const char*, int)>(g_base + 0x1663220)(g_badge_off, "", -1);
+        reinterpret_cast<void (*)(void*, const char*, int)>(game_at(g_base, 0x1663220))(g_badge_on, "!", -1);
+        reinterpret_cast<void (*)(void*, const char*, int)>(game_at(g_base, 0x1663220))(g_badge_off, "", -1);
         *reinterpret_cast<int32_t*>(g_badge_on + 0x10) += 1 << 20;   // never freed
         *reinterpret_cast<int32_t*>(g_badge_off + 0x10) += 1 << 20;
         g_badge_strings = true;
@@ -615,7 +624,7 @@ uint8_t* badge_descriptor(int kind) {
     static const uint8_t expect[] = {0x48, 0x8D, 0x05, 0x59, 0xB0, 0x02, 0x02, 0xC3};
     uint8_t*& d = g_badge_descs[kind];
     if (!d && code_matches(RVA_BADGE_TYPE, expect, sizeof expect)) {
-        void* type = reinterpret_cast<TypeFn>(g_base + RVA_BADGE_TYPE)(0);
+        void* type = reinterpret_cast<TypeFn>(game_at(g_base, RVA_BADGE_TYPE))(0);
         d = new_descriptor(kBadgeNames[kind], reinterpret_cast<void*>(&badge_get), reinterpret_cast<void*>(&badge_set), type);
     }
     return d;
@@ -649,7 +658,7 @@ uint8_t* tile_string(const std::string& text) {
     const std::wstring w = widen(text);
     uint8_t* str = static_cast<uint8_t*>(_aligned_malloc(0x80, 16));
     std::memset(str, 0, 0x80);
-    reinterpret_cast<void (*)(void*, const char*, int)>(g_base + 0x1663220)(str, std::string(w.size(), '?').c_str(), -1);
+    reinterpret_cast<void (*)(void*, const char*, int)>(game_at(g_base, 0x1663220))(str, std::string(w.size(), '?').c_str(), -1);
     auto* buf = *reinterpret_cast<wchar_t**>(str + 0x28);
     if (buf && *reinterpret_cast<int32_t*>(str + 0x30) == static_cast<int32_t>(w.size())) std::memcpy(buf, w.data(), w.size() * sizeof(wchar_t));
     *reinterpret_cast<int32_t*>(str + 0x10) += 1 << 20;   // never freed
@@ -689,7 +698,7 @@ void** __cdecl tile_prop_get(void** out, void* desc, void* obj) {
             } else {
                 const uint32_t c = tile_color(prop, l);
                 alignas(16) float rgba[4] = {((c >> 16) & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f, (c & 0xFF) / 255.0f, (c >> 24) / 255.0f};
-                reinterpret_cast<void** (*)(void**, const float*)>(g_base + RVA_BOX_COLOR)(out, rgba);
+                reinterpret_cast<void** (*)(void**, const float*)>(game_at(g_base, RVA_BOX_COLOR))(out, rgba);
             }
             return out;
         }
@@ -710,7 +719,7 @@ uint8_t* tile_descriptor(int prop, std::size_t t) {
     std::string name;
     for (const wchar_t* c = kTilePropNames[prop]; *c; ++c) name += static_cast<char>(*c);
     names.push_back(name + std::to_string(t));
-    void* type = reinterpret_cast<TypeFn>(g_base + (text ? RVA_BADGE_TYPE : RVA_COLOR_TYPE))(0);
+    void* type = reinterpret_cast<TypeFn>(game_at(g_base, (text ? RVA_BADGE_TYPE : RVA_COLOR_TYPE)))(0);
     d = new_descriptor(names.back().c_str(), reinterpret_cast<void*>(&tile_prop_get), reinterpret_cast<void*>(&badge_set), type);
     return d;
 }
@@ -744,7 +753,7 @@ uint8_t* hub_tile_descriptor(int k) {
     if (d || !code_matches(RVA_BADGE_TYPE, badge_type, sizeof badge_type)) return d;
     static std::deque<std::string> names;   // the descriptor keeps the pointer
     names.push_back("FH2Mod_HubTile_" + std::to_string(k));
-    void* type = reinterpret_cast<TypeFn>(g_base + RVA_BADGE_TYPE)(0);
+    void* type = reinterpret_cast<TypeFn>(game_at(g_base, RVA_BADGE_TYPE))(0);
     d = new_descriptor(names.back().c_str(), reinterpret_cast<void*>(&hub_tile_get), reinterpret_cast<void*>(&badge_set), type);
     return d;
 }
@@ -854,7 +863,7 @@ uint8_t* page_text_descriptor(const wchar_t* n) {
     for (PageText& t : g_page_texts) {
         if (t.prop != prop) continue;
         if (!t.desc && code_matches(RVA_BADGE_TYPE, badge_type, sizeof badge_type)) {
-            void* type = reinterpret_cast<TypeFn>(g_base + RVA_BADGE_TYPE)(0);
+            void* type = reinterpret_cast<TypeFn>(game_at(g_base, RVA_BADGE_TYPE))(0);
             t.desc     = new_descriptor(t.prop.c_str(), reinterpret_cast<void*>(&page_text_get), reinterpret_cast<void*>(&badge_set), type);
             if (t.desc) log_line(t.mod->name, "page text " + t.name + ": a page of the game's has bound it");
         }
@@ -927,13 +936,13 @@ void** __cdecl panel_get(void** out, void* desc, void* obj) {
     if (obj) g_panel_obj = obj;
     if (desc == g_panel_shown_desc) {
         bool v = panel_shown();
-        reinterpret_cast<BoxBoolFn>(g_base + RVA_BOX_BOOL)(out, &v);
+        reinterpret_cast<BoxBoolFn>(game_at(g_base, RVA_BOX_BOOL))(out, &v);
         return out;
     }
     for (uint32_t k = 0; k <= FH2_HINT_FAULT; ++k)
         if (desc == g_panel_kind_desc[k]) {
             bool v = panel_kind() == k;
-            reinterpret_cast<BoxBoolFn>(g_base + RVA_BOX_BOOL)(out, &v);
+            reinterpret_cast<BoxBoolFn>(game_at(g_base, RVA_BOX_BOOL))(out, &v);
             return out;
         }
     uint8_t* v = tile_string(panel_text());
@@ -949,10 +958,10 @@ uint8_t* panel_descriptor(bool text) {
     if (text) {
         if (!code_matches(RVA_BADGE_TYPE, string_type, sizeof string_type)) return nullptr;
         d = new_descriptor("FH2Mod_PanelText", reinterpret_cast<void*>(&panel_get), reinterpret_cast<void*>(&badge_set),
-                           reinterpret_cast<TypeFn>(g_base + RVA_BADGE_TYPE)(0));
+                           reinterpret_cast<TypeFn>(game_at(g_base, RVA_BADGE_TYPE))(0));
     } else {
         d = new_descriptor("FH2Mod_PanelShown", reinterpret_cast<void*>(&panel_get), reinterpret_cast<void*>(&notice_set),
-                           reinterpret_cast<TypeFn>(g_base + RVA_BOOL_TYPE)(0));
+                           reinterpret_cast<TypeFn>(game_at(g_base, RVA_BOOL_TYPE))(0));
     }
     return d;
 }
@@ -963,7 +972,7 @@ uint8_t* panel_kind_descriptor(int k) {
         static std::deque<std::string> names;   // the descriptor keeps the pointer
         names.push_back("FH2Mod_PanelKind_" + std::to_string(k));
         d = new_descriptor(names.back().c_str(), reinterpret_cast<void*>(&panel_get), reinterpret_cast<void*>(&notice_set),
-                           reinterpret_cast<TypeFn>(g_base + RVA_BOOL_TYPE)(0));
+                           reinterpret_cast<TypeFn>(game_at(g_base, RVA_BOOL_TYPE))(0));
     }
     return d;
 }
@@ -977,7 +986,7 @@ void notify_panel(void* obj) {
 uint8_t* notice_descriptor() {
     std::scoped_lock lk{g_desc_mu};
     if (!g_notice_desc) {
-        void* bool_type = reinterpret_cast<TypeFn>(g_base + RVA_BOOL_TYPE)(0);
+        void* bool_type = reinterpret_cast<TypeFn>(game_at(g_base, RVA_BOOL_TYPE))(0);
         g_notice_desc   = new_descriptor("FH2Mod_RestartNotice", reinterpret_cast<void*>(&notice_get),
                                          reinterpret_cast<void*>(&notice_set), bool_type);
     }
@@ -1001,13 +1010,13 @@ bool mod_notice_on() {
 void** __cdecl mod_notice_get(void** out, void*, void*) {
     bool v = mod_notice_on();
     *out   = nullptr;
-    reinterpret_cast<BoxBoolFn>(g_base + RVA_BOX_BOOL)(out, &v);
+    reinterpret_cast<BoxBoolFn>(game_at(g_base, RVA_BOX_BOOL))(out, &v);
     return out;
 }
 uint8_t* mod_notice_descriptor() {
     std::scoped_lock lk{g_desc_mu};
     if (!g_mod_notice_desc) {
-        void* bool_type   = reinterpret_cast<TypeFn>(g_base + RVA_BOOL_TYPE)(0);
+        void* bool_type   = reinterpret_cast<TypeFn>(game_at(g_base, RVA_BOOL_TYPE))(0);
         g_mod_notice_desc = new_descriptor("FH2Mod_ModNotice", reinterpret_cast<void*>(&mod_notice_get),
                                            reinterpret_cast<void*>(&notice_set), bool_type);
     }
@@ -1022,13 +1031,13 @@ std::atomic<bool> g_title_ready{false};
 void** __cdecl title_ready_get(void** out, void*, void*) {
     bool v = g_title_ready.load();
     *out   = nullptr;
-    reinterpret_cast<BoxBoolFn>(g_base + RVA_BOX_BOOL)(out, &v);
+    reinterpret_cast<BoxBoolFn>(game_at(g_base, RVA_BOX_BOOL))(out, &v);
     return out;
 }
 uint8_t* title_ready_descriptor() {
     std::scoped_lock lk{g_desc_mu};
     if (!g_title_desc) {
-        void* bool_type = reinterpret_cast<TypeFn>(g_base + RVA_BOOL_TYPE)(0);
+        void* bool_type = reinterpret_cast<TypeFn>(game_at(g_base, RVA_BOOL_TYPE))(0);
         g_title_desc    = new_descriptor("FH2Mod_TitleReady", reinterpret_cast<void*>(&title_ready_get),
                                          reinterpret_cast<void*>(&notice_set), bool_type);
     }
@@ -1108,7 +1117,7 @@ void** __cdecl slot_get(void** out, void* desc, void* obj) {
     if (obj) g_custom_obj = obj;
     int v = slot_value(slot_of(desc));
     *out  = nullptr;
-    reinterpret_cast<BoxIntFn>(g_base + RVA_BOX_INT)(out, &v);
+    reinterpret_cast<BoxIntFn>(game_at(g_base, RVA_BOX_INT))(out, &v);
     return out;
 }
 void __cdecl slot_set(void* desc, void* obj, uint8_t* value) {
@@ -1151,7 +1160,7 @@ void** __cdecl slot_is_get(void** out, void* desc, void* obj) {
     }
     bool v = n >= 0 && slot_value(n) == want;
     *out   = nullptr;
-    reinterpret_cast<BoxBoolFn>(g_base + RVA_BOX_BOOL)(out, &v);
+    reinterpret_cast<BoxBoolFn>(game_at(g_base, RVA_BOX_BOOL))(out, &v);
     return out;
 }
 
@@ -1181,7 +1190,7 @@ uint8_t* slot_descriptor(const wchar_t* n) {
         if (s.slot == slot && s.value == value) return s.desc;
     static std::deque<std::string> names;
     names.push_back("FH2Mod_Slot_" + std::to_string(slot) + "_Is_" + std::to_string(value));
-    void* bool_type = reinterpret_cast<TypeFn>(g_base + RVA_BOOL_TYPE)(0);
+    void* bool_type = reinterpret_cast<TypeFn>(game_at(g_base, RVA_BOOL_TYPE))(0);
     uint8_t* desc   = new_descriptor(names.back().c_str(), reinterpret_cast<void*>(&slot_is_get), reinterpret_cast<void*>(&view_set), bool_type);
     if (desc) g_slot_is.push_back({slot, value, desc});
     return desc;
@@ -2391,6 +2400,8 @@ std::string pending_restart_names() {
 const char* const kHubTileNames[kHubTiles] = {"YOUR MODS", "UPDATES", "GET MODS", "ABOUT", "HELP"};
 std::string mod_problem(const ModEntry& e);   // below
 
+bool g_hub_files = false;   // the tab's files were written
+
 std::string hub_tile_text(int k) {
     if (k >= kHubLineName1 && k <= kHubLineName4) {
         // the mods' names on YOUR MODS: up to four, then "<4th> and N more"; "(off)" after one turned off, a ! before
@@ -2406,7 +2417,8 @@ std::string hub_tile_text(int k) {
     }
     if (k == kHubLineMods) return tr("Settings for each mod");
     if (k == kHubLineGetMods) return tr("Opens in your browser");
-    if (k == kHubLineSettings) return tr("Same as Pause > MODS");
+    // Fast & Furious's pause menu has no tab for MODS (2.10.0): the tile then says what it opens
+    if (k == kHubLineSettings) return tr(g_hub_files ? "Same as Pause > MODS" : "Settings for each mod");
     if (k == kHubLineExit) return upper_game(tr("Exit game"));   // the Home tab's Exit Game tile
     if (k == 1)
         if (const int out = updates_out(); out > 0) return trf("UPDATES ({0})", {std::to_string(out)});
@@ -3031,10 +3043,10 @@ std::vector<PageItem> mod_page_items(std::size_t i, int& focus) {
                 const bool on_tile = pg.tile >= 0 && g_tile_page[pg.tile] == static_cast<int>(j);
                 if (pg.custom && pg.rows.empty()) {   // only on its tile: a pointer to it, dim (A does nothing here)
                     it.style = FH2_ROW_DIM;
-                    it.hint  = on_tile ? tr(kTileOnlyThere[pg.tile]) : tr("It needs a pause-menu tile to open from, and doesn't have one.");
+                    it.hint  = on_tile ? tr((game_is_ff() ? kFFTileOnlyThere : kTileOnlyThere)[pg.tile]) : tr("It needs a pause-menu tile to open from, and doesn't have one.");
                 } else {
                     it.value = tr("Open");
-                    it.hint  = on_tile ? join_sentences(tr("Press A to open it."), tr(kTileToo[pg.tile])) : tr("Press A to open it.");
+                    it.hint  = on_tile ? join_sentences(tr("Press A to open it."), tr((game_is_ff() ? kFFTileToo : kTileToo)[pg.tile])) : tr("Press A to open it.");
                 }
                 if (const std::string left_out = page_left_out(pg); !left_out.empty()) {
                     it.note       = left_out;
@@ -3173,7 +3185,7 @@ constexpr const char* kPlatformGitHub = "github.com/Trinculo54/fh2-mod-platform"
 constexpr const char* kAuthorGitHub   = "github.com/Trinculo54";
 std::vector<std::string> g_about_urls;
 
-std::string mods_folder() { return narrow((azimuth_dir() / L"fh2-mods").wstring()); }
+std::string mods_folder() { return narrow((mods_dir()).wstring()); }
 
 std::vector<PageItem> about_items() {
     std::vector<PageItem> items;
@@ -3206,8 +3218,8 @@ std::vector<PageItem> about_items() {
     urls.push_back(folder);
 
     // fh2-cars, where car packs are read (this folder's own layer, or with Extra Options) and it's there
-    if (std::error_code ec; car_packs_mountable() && std::filesystem::is_directory(azimuth_dir() / L"fh2-cars", ec)) {
-        const std::string cars = narrow((azimuth_dir() / L"fh2-cars").wstring());
+    if (std::error_code ec; car_packs_mountable() && std::filesystem::is_directory(cars_dir(), ec)) {
+        const std::string cars = narrow((cars_dir()).wstring());
         PageItem packs = info(tr("Open car packs folder"), tr("Opens fh2-cars in File Explorer, to add or remove car packs. Packs you add "
                                                               "there are read the next time you start the game."));
         packs.link = cars;
@@ -3664,13 +3676,21 @@ bool add_exit_tile(std::string& page, std::string& res) {
     return true;
 }
 
+// Fast & Furious's MODS tab tiles (2.10.0): names of the platform's own, which it wires (wire_ff_hub_tiles). In the
+// order of write_pause_menu's tiles.
+const char* const kFFHubButtons[] = {"PART_Button_FH2Mod_Installed", "PART_Button_FH2Mod_Updates", "PART_Button_FH2Mod_GetMods",
+                                     "PART_Button_FH2Mod_About", "PART_Button_FH2Mod_Help"};
+
 bool write_pause_menu() {
     std::string page = read_ui("Scenes/Anthem/A_PauseMenu.xaml");
     if (page.empty()) return false;
-    const std::string tab      = "Content=\"{local:Loc PauseMenu.IDS_CatTitle_Marketplace}\"";
+    // FH2: the MODS tab takes the Marketplace tab's place, with its tiles' names (the game wires those). Fast & Furious
+    // (2.10.0) has no Marketplace tab: the MODS tab is a fourth one, after PROGRESS, with tiles the platform wires.
+    const bool ff              = game_is_ff();
+    const std::string tab      = ff ? "x:Name=\"PART_GROUP_Progress\" />" : "Content=\"{local:Loc PauseMenu.IDS_CatTitle_Marketplace}\"";
     const std::string badge    = "Tag=\"{Binding NotificationBadgeMarketplace}\"";
-    const std::string items_at = "x:Key=\"A_MenuDataItem_VIPPass\" />";
-    const std::string scope    = "x:Name=\"PART_SCOPE_Marketplace\">";
+    const std::string items_at = ff ? "x:Key=\"A_MenuDataItem_BucketList\" />" : "x:Key=\"A_MenuDataItem_VIPPass\" />";
+    const std::string scope    = ff ? "x:Name=\"PART_SCOPE_Progress\">" : "x:Name=\"PART_SCOPE_Marketplace\">";
     if (page.find(tab) == std::string::npos || page.find(items_at) == std::string::npos ||
         page.find(scope) == std::string::npos) {
         slog("A_PauseMenu.xaml doesn't look as expected; no MODS tab");
@@ -3734,6 +3754,7 @@ bool write_pause_menu() {
         "", ""};
     int index = 1;
     for (const Tile& t : tiles) {
+        const char* const button = ff ? kFFHubButtons[&t - tiles] : t.name;
         // The name shown is the Button's Tag, FH2Mod_HubTile_<k>: in the game's language, with the counts
         res += std::string("\r\n            <local:TileMenuDataItem x:Key=\"") + t.item + "\" Heading=\"" + t.heading + "\" />";
         res += tile_template(std::string(t.item) + "_Template", t.strokes, t.fills, t.rings, extras[&t - tiles]);
@@ -3748,10 +3769,27 @@ bool write_pause_menu() {
                    "\r\n                                local:TileMenuNavigationManager.GridX=\"" + std::to_string(t.x) +
                    "\"\r\n                                local:TileMenuNavigationManager.GridY=\"" + std::to_string(t.y) +
                    "\"\r\n                                local:UIPageTransitionManager.TransitionIndex=\"" + std::to_string(index++) +
-                   "\"\r\n                                x:Name=\"" + t.name + "\" />\r\n";
+                   "\"\r\n                                x:Name=\"" + button + "\" />\r\n";
     }
     buttons += "                    ";
-    if (!replace_between(page, scope, "</Canvas>", buttons, false)) return false;
+    if (ff) {
+        // the tab's own scope, after PROGRESS's, and its title after PROGRESS's (with a divider, as theirs have)
+        const std::size_t sc = page.find("</Canvas>", page.find(scope));
+        if (sc == std::string::npos) return false;
+        page.insert(sc + std::string("</Canvas>").size(),
+                    "\r\n                    <Canvas Style=\"{StaticResource A_Canvas_BaseMenu}\"\r\n                            VerticalAlignment=\"Center\""
+                    "\r\n                            x:Name=\"PART_SCOPE_FH2Mods\">" + buttons + "</Canvas>");
+        page.insert(page.find(tab) + tab.size(),
+                    "\r\n                        <local:FZMaterial Style=\"{StaticResource A_Style_FZMaterial_Divider}\" />"
+                    "\r\n                        <Button Content=\"{local:Loc PauseMenu.IDS_CatTitle_Marketplace}\""
+                    "\r\n                                Style=\"{StaticResource A_Style_Button_TabTitle_Pause}\""
+                    "\r\n                                Tag=\"{Binding NotificationBadgeMarketplace}\""
+                    "\r\n                                VerticalAlignment=\"Center\""
+                    "\r\n                                local:TileMenuNavigationManager.TileState=\"Enabled\""
+                    "\r\n                                x:Name=\"PART_GROUP_FH2Mods\" />");
+    } else if (!replace_between(page, scope, "</Canvas>", buttons, false)) {
+        return false;
+    }
     g_exit_tile = g_exit_wanted && add_exit_tile(page, res);
     if (g_exit_wanted && !g_exit_tile) slog("the Home tab's Settings tile doesn't look as expected; no Exit Game tile");
     // the tiles mods' pages have: their text (the template goes in after the club tile's style)
@@ -3774,8 +3812,8 @@ bool write_pause_menu() {
             if (any) res += icon_tile_text_template(t, icon);
         }
     page.insert(page.find(items_at) + items_at.size(), res);
-    const std::size_t tab_at = page.find(tab);
-    page.replace(tab_at, tab.size(), "Content=\"MODS\"");
+    const std::size_t tab_at = page.find(ff ? std::string("Content=\"{local:Loc PauseMenu.IDS_CatTitle_Marketplace}\"") : tab);
+    page.replace(tab_at, std::string("Content=\"{local:Loc PauseMenu.IDS_CatTitle_Marketplace}\"").size(), "Content=\"MODS\"");
     if (const std::size_t b = page.find(badge); b != std::string::npos)
         page.replace(b, badge.size(), "Tag=\"{Binding FH2Mod_ErrorBadge}\"");
     if (!red_badge(page, tab_at)) slog("couldn't make the MODS tab's badge red; it's the game's colour");
@@ -3795,6 +3833,10 @@ bool g_flow_close = false;   // pause.xml has the check
 bool g_flow_travel = false;  // and the free-roam map's (fast_travel)
 bool g_wait_hooked = false;   // the free-roam map button hooked (open_map, fast_travel)
 constexpr const char* kCloseSticky = "CarMeetEnteredViaQuitShowdownForSolo";
+// Fast & Furious's MODS tab (2.10.0): set while one of its tiles fires horizon_upsell, so pause.xml opens the tab's page
+// and not the FORZA HORIZON 2 tile's purchase options. One of the game's stickies nothing in Fast & Furious uses (its
+// Marketplace page isn't there): set just before the event, and cleared by the flow on the way.
+constexpr const char* kTabSticky = "LaunchMarketplaceOverridePage";
 std::atomic<bool> g_close_wanted{false};
 void* g_box_choosing = nullptr;   // in a mod's box's on_choose: the page under the box (close_menus from there)
 // The game's std::string (MSVC's): 16 bytes of text or a pointer to it, the size at +0x10 and the capacity at +0x18,
@@ -3879,27 +3921,62 @@ void check_called_code() {
 // so this stays true after a close or fast travel that worked; back in free roam, d_wait_update sets the sticky false
 // once more either way (a no-op when the flow cleared it; the safety net when it didn't).
 std::atomic<bool> g_sticky_ours{false};
-bool set_close_sticky(bool on = true) {
-    MsvcStr name = msvc_str(kCloseSticky), data = msvc_str(on ? "true" : "false");
+bool set_sticky(const char* sticky, bool on) {
+    MsvcStr name = msvc_str(sticky), data = msvc_str(on ? "true" : "false");
     int id       = -1;
-    reinterpret_cast<void (*)(const MsvcStr*, int*)>(g_base + 0x087ECA0)(&name, &id);
+    reinterpret_cast<void (*)(const MsvcStr*, int*)>(game_at(g_base, 0x087ECA0))(&name, &id);
     if (id < 0) return false;
-    void* types = reinterpret_cast<void* (*)()>(g_base + 0x18A1F60)();
-    void* type  = types ? reinterpret_cast<void* (*)(void*, const char*)>(g_base + 0x189FF70)(types, "bool") : nullptr;
+    void* types = reinterpret_cast<void* (*)()>(game_at(g_base, 0x18A1F60))();
+    void* type  = types ? reinterpret_cast<void* (*)(void*, const char*)>(game_at(g_base, 0x189FF70))(types, "bool") : nullptr;
     if (!type) return false;
     alignas(16) uint8_t var[16] = {}, copy[16] = {};
-    reinterpret_cast<void (*)(void*, const MsvcStr*, void*)>(g_base + 0x18A0170)(var, &data, type);
-    const bool ok = reinterpret_cast<bool (*)(void*)>(g_base + 0x18A20A0)(var);
+    reinterpret_cast<void (*)(void*, const MsvcStr*, void*)>(game_at(g_base, 0x18A0170))(var, &data, type);
+    const bool ok = reinterpret_cast<bool (*)(void*)>(game_at(g_base, 0x18A20A0))(var);
     if (ok) {
-        void* v   = reinterpret_cast<void* (*)(void*, void*)>(g_base + 0x1898190)(copy, var);
-        void* mgr = *reinterpret_cast<void**>(g_base + 0x34E43B8);
-        if (mgr) reinterpret_cast<void (*)(void*, int, void*)>(g_base + 0x0940720)(mgr, id, v);
+        void* v   = reinterpret_cast<void* (*)(void*, void*)>(game_at(g_base, 0x1898190))(copy, var);
+        void* mgr = *reinterpret_cast<void**>(game_at(g_base, 0x34E43B8));
+        if (mgr) reinterpret_cast<void (*)(void*, int, void*)>(game_at(g_base, 0x0940720))(mgr, id, v);
     }
     // the parsed value's object released through its vtable's slot 3, as States::AddSticky releases its own after
     // storing the copy (game+0x14094596D: mov rcx, [rsp+0x30]; test; mov rax, [rcx]; call [rax+0x18])
     if (void* o = *reinterpret_cast<void**>(var + 8)) (*reinterpret_cast<void (***)(void*)>(o))[3](o);
+    return ok;
+}
+bool set_close_sticky(bool on = true) {
+    const bool ok = set_sticky(kCloseSticky, on);
     if (ok) g_sticky_ours = on;
     return ok;
+}
+
+// Fast & Furious's MODS tab (2.10.0): its tiles open their page as the FORZA HORIZON 2 tile's handler (kFFUpsellHandler)
+// fires horizon_upsell, past that handler's check that its own tile has the focus: the call it makes first (kFFTilePrep),
+// then the event (kFFUpsellEvent) through the page's transition (kFFFireEvent, with the event's +0x10) when the page has
+// one at +0x310, else the event's own +0x10. With kTabSticky set first, so pause.xml takes it to the tab's page
+// (write_pause_flow). Offsets in Fast & Furious's exe (kFF...), checked byte for byte (ff_hub_code_ok).
+constexpr uintptr_t kFFUpsellHandler = 0xDD9B40, kFFTilePrep = 0xDEE4A0, kFFUpsellEvent = 0x3596D28, kFFFireEvent = 0x1449ED0;
+bool g_ff_hub_code = false;
+bool ff_hub_code_ok() {
+    static const uint8_t handler[] = {
+        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x15, 0x9B, 0xA9, 0x07, 0x02, 0x48, 0x8B, 0xD9, 0xE8, 0xEB, 0x36, 0x00, 0x00,
+        0x48, 0x8B, 0xCB, 0x84, 0xC0, 0x74, 0x3D, 0xE8, 0x3F, 0x49, 0x01, 0x00, 0x48, 0x83, 0xBB, 0x10, 0x03, 0x00, 0x00, 0x00, 0x74,
+        0x14, 0x48, 0x8D, 0x15, 0xC6, 0xD1, 0x7B, 0x02, 0x48, 0x8B, 0xCB, 0x48, 0x83, 0xC4, 0x20, 0x5B, 0xE9, 0x51, 0x03, 0x67, 0x00,
+        0x48, 0x8B, 0x05, 0xA2, 0xD1, 0x7B, 0x02, 0x48, 0x8D, 0x0D, 0x9B, 0xD1, 0x7B, 0x02, 0x48, 0x8B, 0xD3, 0x48, 0x83, 0xC4, 0x20,
+        0x5B, 0x48, 0xFF, 0x60, 0x10};
+    return game_is_ff() && disk_data_equal(reinterpret_cast<const void*>(g_base + kFFUpsellHandler), handler, sizeof handler);
+}
+void fire_ff_hub_event(void* page) {
+    if (!g_ff_hub_code || !g_sticky_code.load()) return;
+    __try {
+        if (!set_sticky(kTabSticky, true)) return;
+        reinterpret_cast<void (*)(void*)>(g_base + kFFTilePrep)(page);
+        auto* event = reinterpret_cast<uint8_t*>(g_base + kFFUpsellEvent);
+        if (*reinterpret_cast<void**>(static_cast<uint8_t*>(page) + 0x310))
+            reinterpret_cast<void (*)(void*, void*)>(g_base + kFFFireEvent)(page, event + 0x10);
+        else
+            (*reinterpret_cast<void (***)(void*, void*)>(event))[2](event, page);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        slog("the MODS tab's page couldn't be opened (the game's code raised an exception)");
+    }
 }
 // The sticky taken back (false) where the platform set it and the flow may not have cleared it: guarded, as it's the game's.
 void clear_close_sticky(const char* why) {
@@ -3946,8 +4023,13 @@ bool write_pause_flow() {
     const auto zip = game_mount() / L"media" / L"stateflow.zip";
     std::vector<char> x = unzip_file(zip, "pause.xml");
     std::string flow(x.begin(), x.end());
-    const std::string exit = "<exit id=\"car_packs\" target=\"_marketplace_car_pack.enter\" />";
-    const std::string node = "<node id=\"_marketplace_extras\"";
+    // FH2: the Car Packs tile's event (car_packs), which the MODS tab's tiles fire. Fast & Furious (2.10.0) has none: its
+    // tiles fire the FORZA HORIZON 2 tile's horizon_upsell with a sticky set (fire_ff_hub_event), so that tile's own goes
+    // where it went.
+    const bool ff          = game_is_ff();
+    const std::string exit = ff ? "<exit id=\"horizon_upsell\" target=\"_add_sticky\" />"
+                                : "<exit id=\"car_packs\" target=\"_marketplace_car_pack.enter\" />";
+    const std::string node = ff ? "<node id=\"_add_sticky\"" : "<node id=\"_marketplace_extras\"";
     const std::size_t e = flow.find(exit), n = flow.find(node);
     if (flow.empty() || e == std::string::npos || n == std::string::npos || flow.find(exit, e + 1) != std::string::npos) {
         slog("stateflow pause.xml doesn't look as expected; no MODS tab");
@@ -3967,7 +4049,19 @@ bool write_pause_flow() {
                    "<node id=\"_fh2mod_page_close\" state=\"global.clear_sticky\" name=\"" + sticky + "\">\r\n"
                    "      <exit target=\"unpause_and_exit_to_hud\" />\r\n"
                    "    </node>\r\n\r\n    ");
-    flow.replace(e, exit.size(), "<exit id=\"car_packs\" target=\"_fh2mod_page\" />");
+    if (ff) {
+        flow.insert(flow.find(node), std::string("<node id=\"_fh2mod_tab\" state=\"global.check_bool_sticky\" name=\"") + kTabSticky + "\">\r\n"
+                                     "      <exit id=\"true\" target=\"_fh2mod_tab_clear\" />\r\n"
+                                     "      <exit id=\"false\" target=\"_add_sticky\" />\r\n"
+                                     "      <exit id=\"unset\" target=\"_add_sticky\" />\r\n"
+                                     "    </node>\r\n\r\n    "
+                                     "<node id=\"_fh2mod_tab_clear\" state=\"global.clear_sticky\" name=\"" + kTabSticky + "\">\r\n"
+                                     "      <exit target=\"_fh2mod_page\" />\r\n"
+                                     "    </node>\r\n\r\n    ");
+        flow.replace(flow.find(exit), exit.size(), "<exit id=\"horizon_upsell\" target=\"_fh2mod_tab\" />");
+    } else {
+        flow.replace(e, exit.size(), "<exit id=\"car_packs\" target=\"_fh2mod_page\" />");
+    }
     // fast_travel (API 12): free roam's map event (onMap, which the platform fires itself, wait_for_pause_update) goes
     // through the same sticky: set, the game's own fast travel over its loading screen to where the module was told;
     // unset, the map as before. The sticky is set only in the update that fires the event, and cleared on the way.
@@ -4017,18 +4111,18 @@ std::atomic<DWORD> g_map_until{0};
 float g_travel_to[3] = {};
 std::mutex g_travel_mu;
 bool travel_module_set(const float at[3]) {
-    void* bus = *reinterpret_cast<void**>(g_base + 0x34C0F40);
+    void* bus = *reinterpret_cast<void**>(game_at(g_base, 0x34C0F40));
     if (!bus) return false;
     struct SharedPtr {
         uint8_t* p;
         uint8_t* ctrl;
     } sp{};
-    reinterpret_cast<void* (*)(void*, SharedPtr*)>(g_base + 0x8CA820)(bus, &sp);
+    reinterpret_cast<void* (*)(void*, SharedPtr*)>(game_at(g_base, 0x8CA820))(bus, &sp);
     if (!sp.p) return false;
     // the module's own destination setter (0x140561F20(module, const __m128*, cost)): position mode, the point, and the
     // event the fast travel waits on (written by hand, without it, the loading screen never went); cost 0, no credits
     alignas(16) float pos[4] = {at[0], at[1], at[2], 0};
-    reinterpret_cast<void (*)(void*, const float*, int)>(g_base + 0x561F20)(sp.p, pos, 0);
+    reinterpret_cast<void (*)(void*, const float*, int)>(game_at(g_base, 0x561F20))(sp.p, pos, 0);
     // the shared_ptr given back released as the game releases it after the same call (game+0x1408D1767): the uses at
     // +8, then the control block's _Destroy (vtable slot 0); the weaks at +0xC, then its _Delete_this (slot 1)
     if (uint8_t* ctrl = sp.ctrl) {
@@ -4044,7 +4138,7 @@ bool fire_map_guarded(void* self, int want, const float* at) {
     __try {
         if (!g_transition_code.load()) return false;
         if (want == 2 && (!g_travel_code.load() || !g_sticky_code.load() || !travel_module_set(at) || !set_close_sticky())) return false;
-        reinterpret_cast<void (*)(void*, void*)>(g_base + 0x1925260)(self, static_cast<uint8_t*>(self) + 0x118);
+        reinterpret_cast<void (*)(void*, void*)>(game_at(g_base, 0x1925260))(self, static_cast<uint8_t*>(self) + 0x118);
         return true;
     } __except (close_filter(GetExceptionInformation())) {
         return false;
@@ -4069,7 +4163,7 @@ void d_wait_update(void* self) {
         slog(want == 2 ? "fast_travel: the game wasn't driving in free roam in time; no fast travel" : "open_map: the game wasn't driving in free roam in time; no map");
         return;
     }
-    if (reinterpret_cast<bool (*)(void*)>(g_base + 0x19281B0)(self)) return;   // a transition taken this update: the next one
+    if (reinterpret_cast<bool (*)(void*)>(game_at(g_base, 0x19281B0))(self)) return;   // a transition taken this update: the next one
     g_map_want = 0;
     float at[3];
     {
@@ -4082,11 +4176,11 @@ void d_wait_update(void* self) {
     }
 }
 bool hook_wait_for_pause(FH2Mod* m) {
-    void** slot = reinterpret_cast<void**>(g_base + 0x2D2F6F8 + 0x70);
+    void** slot = reinterpret_cast<void**>(game_at(g_base, 0x2D2F6F8 + 0x70));
     // the destination setter: mov [rcx+0xB0], 1; mov [rcx+0xB4], -1
     static const uint8_t setter[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0xC7, 0x81, 0xB0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
                                      0xC7, 0x81, 0xB4, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF};
-    if (*slot != reinterpret_cast<void*>(g_base + 0x964810) || !code_matches(0x561F20, setter, sizeof setter)) {
+    if (*slot != reinterpret_cast<void*>(game_at(g_base, 0x964810)) || !code_matches(0x561F20, setter, sizeof setter)) {
         slog("the free-roam map button's code doesn't look as expected; no open_map or fast_travel");
         return false;
     }
@@ -4145,7 +4239,7 @@ void mods_tile_pressed(void* page) {
         write_mods_page();   // up to date: the mods may have changed their rows' text (set_setting_text)
         g_mods_asked = GetTickCount64();
     }
-    reinterpret_cast<TileFn>(g_base + RVA_HUD_TILE)(page);
+    reinterpret_cast<TileFn>(game_at(g_base, RVA_HUD_TILE))(page);
 }
 void settings_go_back(void* page) {
     g_go_back = true;
@@ -4155,7 +4249,7 @@ void settings_go_back(void* page) {
 void wire_mods_tile(void* page) {
     static const Pmf pmf{reinterpret_cast<void*>(&mods_tile_pressed), 0, 0};
     __try {
-        reinterpret_cast<WireButtonFn>(g_base + RVA_WIRE_BUTTON)(page, "PART_Button_Mods", &pmf);
+        reinterpret_cast<WireButtonFn>(game_at(g_base, RVA_WIRE_BUTTON))(page, "PART_Button_Mods", &pmf);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -4311,7 +4405,7 @@ void* fn_copy(PopupFn* self, void* where) {
     return n;
 }
 void fn_call(PopupFn* self) { handle_choice(self); }
-const void* fn_type(PopupFn*) { return reinterpret_cast<const void* (*)()>(g_base + RVA_SOME_TYPEINFO)(); }
+const void* fn_type(PopupFn*) { return reinterpret_cast<const void* (*)()>(game_at(g_base, RVA_SOME_TYPEINFO))(); }
 void fn_delete(PopupFn* self, bool dealloc) {
     if (dealloc) HeapFree(GetProcessHeap(), 0, self);
 }
@@ -4359,7 +4453,7 @@ const wchar_t* const kChoices[] = {L"Restart now", L"Restart later", L"Go back"}
 
 void release(uint8_t* obj) {
     if (obj && InterlockedDecrement(reinterpret_cast<volatile LONG*>(obj + 0x10)) == 0)
-        reinterpret_cast<ObjectFreeFn>(g_base + RVA_OBJECT_FREE)(obj);
+        reinterpret_cast<ObjectFreeFn>(game_at(g_base, RVA_OBJECT_FREE))(obj);
 }
 
 // The message box over `page`, with `labels` as its items (ids 0, 1, ...). `fn_vt` is the
@@ -4370,13 +4464,13 @@ void release(uint8_t* obj) {
 bool show_list_inner(void* page, FakeLocString* title, FakeLocString* message, FakeLocString* const* labels, int count,
                      void** fn_vt, void** back_vt, void** shown) {
     void* items = nullptr;
-    reinterpret_cast<MakeItemsFn>(g_base + RVA_MAKE_ITEMS)(&items);
+    reinterpret_cast<MakeItemsFn>(game_at(g_base, RVA_MAKE_ITEMS))(&items);
     if (!items) return false;
     auto* coll = static_cast<uint8_t*>(items);
     for (int i = 0; i < count; ++i) {
         void* item  = nullptr;
         void* label = labels[i];
-        reinterpret_cast<MakeItemFn>(g_base + RVA_MAKE_ITEM)(&item, &i, &label);
+        reinterpret_cast<MakeItemFn>(game_at(g_base, RVA_MAKE_ITEM))(&item, &i, &label);
         if (!item) continue;
         const int count = *reinterpret_cast<int*>(*reinterpret_cast<uint8_t**>(coll + 0x50) + 0x30);
         void** vt       = *reinterpret_cast<void***>(coll);
@@ -4385,21 +4479,21 @@ bool show_list_inner(void* page, FakeLocString* title, FakeLocString* message, F
     }
     void* t        = title;
     void* m        = message;
-    uint8_t* popup = reinterpret_cast<ShowPopupFn>(g_base + RVA_SHOW_POPUP)(page, &t, &m, coll + 0x38);
+    uint8_t* popup = reinterpret_cast<ShowPopupFn>(game_at(g_base, RVA_SHOW_POPUP))(page, &t, &m, coll + 0x38);
     if (!popup) {
         release(coll);
         return false;
     }
-    reinterpret_cast<PopupHelpFn>(g_base + RVA_POPUP_HELP)(popup, 6);
+    reinterpret_cast<PopupHelpFn>(game_at(g_base, RVA_POPUP_HELP))(popup, 6);
     PopupFn fn{fn_vt, popup, page};
     StdFunction f{};
     f.impl = fn_copy(&fn, nullptr);   // on the heap; the callee deletes it
-    reinterpret_cast<PopupHandlerFn>(g_base + RVA_POPUP_HANDLER)(popup, 2, &f, true);
+    reinterpret_cast<PopupHandlerFn>(game_at(g_base, RVA_POPUP_HANDLER))(popup, 2, &f, true);
     if (back_vt) {
         PopupFn back{back_vt, popup, page};
         StdFunction b{};
         b.impl = fn_copy(&back, nullptr);
-        reinterpret_cast<PopupHandlerFn>(g_base + RVA_POPUP_HANDLER)(popup, 3, &b, true);
+        reinterpret_cast<PopupHandlerFn>(game_at(g_base, RVA_POPUP_HANDLER))(popup, 3, &b, true);
     }
     release(coll);
     if (shown) *shown = popup;
@@ -4442,7 +4536,7 @@ bool show_popup(void* page) {
 
 int chosen_item(void* popup) {
     __try {
-        uint8_t* item = reinterpret_cast<PopupSelectedFn>(g_base + RVA_POPUP_SELECTED)(popup);
+        uint8_t* item = reinterpret_cast<PopupSelectedFn>(game_at(g_base, RVA_POPUP_SELECTED))(popup);
         return item && readable(item + 0x68, 4) ? *reinterpret_cast<int*>(item + 0x68) : -1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
@@ -4491,7 +4585,7 @@ bool restart_game() {
     if (args.find(L"--skip-launcher") == std::wstring::npos) args = L"--skip-launcher" + (args.empty() ? L"" : L" " + args);
     std::wstring dir = exe;
     dir.erase(dir.find_last_of(L"\\/"));
-    if (FILE* f = _wfopen((azimuth_dir() / L"fh2-mods" / L"platform-restart.txt").c_str(), L"w, ccs=UTF-8")) {
+    if (FILE* f = _wfopen((mods_dir() / L"platform-restart.txt").c_str(), L"w, ccs=UTF-8")) {
         std::fwprintf(f, L"%lu\n%ls\n%ls\n%ls\n", GetCurrentProcessId(), exe, args.c_str(), dir.c_str());
         std::fclose(f);
     } else {
@@ -4628,7 +4722,8 @@ void open_hub_page(void* page, int which) {
     prepare_hub(which, std::exchange(g_go_back, false));
     g_route      = kRouteTab;
     g_route_page = which;
-    o_car_packs(page);
+    if (game_is_ff()) fire_ff_hub_event(page);   // no Car Packs tile there
+    else o_car_packs(page);
 }
 void tab_go_back(void* page) {
     g_go_back = true;
@@ -4659,11 +4754,14 @@ const char* const kSoundBack = "/Master/UI/PopUpMenu/HZ2_SFX_HUD_PopUpMenu_Back_
 // `base`: the game's (settings.cpp's g_base, or play_ui_sound's own, which doesn't wait for the MODS tab's hooks).
 // False when the player isn't up yet.
 bool play_sound_at(uintptr_t base, const char* name, uintptr_t player_rva) {
-    void* player = *reinterpret_cast<void**>(base + player_rva);
+    const uintptr_t slot = game_at(base, player_rva);   // the running game's own (game.hpp)
+    const uintptr_t assign = game_at(base, RVA_STRING_ASSIGN);
+    if (!slot || !assign) return false;
+    void* player = *reinterpret_cast<void**>(slot);
     if (!player) return false;
     GameString str{};
     str.cap = 15;
-    reinterpret_cast<void (*)(GameString*, const char*, std::size_t)>(base + RVA_STRING_ASSIGN)(&str, name, std::strlen(name));
+    reinterpret_cast<void (*)(GameString*, const char*, std::size_t)>(assign)(&str, name, std::strlen(name));
     void** vt = *reinterpret_cast<void***>(player);
     reinterpret_cast<void (*)(void*, GameString*)>(vt[1])(player, &str);
     return true;
@@ -4699,16 +4797,16 @@ TileFn o_hud_page_loaded = nullptr;
 
 bool focus_named_inner(void* page, const char* name) {
     alignas(16) uint8_t str[0x80] = {};
-    reinterpret_cast<AvuiStringFn>(g_base + RVA_AVUI_STRING)(str, name, -1);
+    reinterpret_cast<AvuiStringFn>(game_at(g_base, RVA_AVUI_STRING))(str, name, -1);
     void* ref = str;
     InterlockedIncrement(reinterpret_cast<volatile LONG*>(str + 0x10));
-    uint8_t* el = reinterpret_cast<FindNameFn>(g_base + RVA_FIND_NAME)(&ref, page);
-    reinterpret_cast<AvuiStringFreeFn>(g_base + RVA_AVUI_STRING_FREE)(str);
+    uint8_t* el = reinterpret_cast<FindNameFn>(game_at(g_base, RVA_FIND_NAME))(&ref, page);
+    reinterpret_cast<AvuiStringFreeFn>(game_at(g_base, RVA_AVUI_STRING_FREE))(str);
     if (!el) return false;
     void** iface = reinterpret_cast<void**>(el + 0xB8);
     reinterpret_cast<void (*)(void*)>((*reinterpret_cast<void***>(iface))[3])(iface);
     void* out[4] = {};
-    reinterpret_cast<FocusFn>(g_base + RVA_FOCUS)(out, iface);
+    reinterpret_cast<FocusFn>(game_at(g_base, RVA_FOCUS))(out, iface);
     release(static_cast<uint8_t*>(out[1]));
     return true;
 }
@@ -4720,11 +4818,11 @@ constexpr uintptr_t RVA_FIND_BUTTON_CALL = 0x0D9FA3A;   // in the pause menu's w
 std::atomic<bool> g_find_button_ok{false};              // both look as expected (set once the hooks are on)
 bool find_button_inner(void* page, const char* name) {
     alignas(16) uint8_t str[0x80] = {};
-    reinterpret_cast<AvuiStringFn>(g_base + RVA_AVUI_STRING)(str, name, -1);
+    reinterpret_cast<AvuiStringFn>(game_at(g_base, RVA_AVUI_STRING))(str, name, -1);
     void* ref = str;
     InterlockedIncrement(reinterpret_cast<volatile LONG*>(str + 0x10));
-    uint8_t* el = reinterpret_cast<FindNameFn>(g_base + RVA_FIND_BUTTON)(&ref, page);
-    reinterpret_cast<AvuiStringFreeFn>(g_base + RVA_AVUI_STRING_FREE)(str);
+    uint8_t* el = reinterpret_cast<FindNameFn>(game_at(g_base, RVA_FIND_BUTTON))(&ref, page);
+    reinterpret_cast<AvuiStringFreeFn>(game_at(g_base, RVA_AVUI_STRING_FREE))(str);
     return el != nullptr;
 }
 int page_has_button(void* page, const char* name) {
@@ -5180,7 +5278,18 @@ void tile_installed(void* page) { open_hub_page(page, kHubInstalled); }
 void wire_installed_tile(void* page) {
     static const Pmf pmf{reinterpret_cast<void*>(&tile_installed), 0, 0};
     __try {
-        reinterpret_cast<WireButtonFn>(g_base + RVA_PAUSE_WIRE_BTN)(page, "PART_Button_FH2Mod_Installed", &pmf);
+        reinterpret_cast<WireButtonFn>(game_at(g_base, RVA_PAUSE_WIRE_BTN))(page, "PART_Button_FH2Mod_Installed", &pmf);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// Fast & Furious's MODS tab (2.10.0): its other four tiles are the platform's own too (in FH2 they're the Marketplace
+// tiles, which the game wires and the platform hooks).
+void wire_ff_hub_tiles(void* page) {
+    static const Pmf pmfs[4] = {{reinterpret_cast<void*>(&d_tile_updates), 0, 0}, {reinterpret_cast<void*>(&d_tile_get_mods), 0, 0},
+                                {reinterpret_cast<void*>(&d_tile_about), 0, 0}, {reinterpret_cast<void*>(&d_tile_help), 0, 0}};
+    __try {
+        for (int i = 0; i < 4; ++i)
+            reinterpret_cast<WireButtonFn>(game_at(g_base, RVA_PAUSE_WIRE_BTN))(page, kFFHubButtons[i + 1], &pmfs[i]);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -5221,7 +5330,7 @@ void tile_exit(void* page) {
 void wire_exit_tile(void* page) {
     static const Pmf pmf{reinterpret_cast<void*>(&tile_exit), 0, 0};
     __try {
-        reinterpret_cast<WireButtonFn>(g_base + RVA_PAUSE_WIRE_BTN)(page, "PART_Button_FH2Mod_Exit", &pmf);
+        reinterpret_cast<WireButtonFn>(game_at(g_base, RVA_PAUSE_WIRE_BTN))(page, "PART_Button_FH2Mod_Exit", &pmf);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -5260,11 +5369,18 @@ void hook_exit_tile(FH2Mod* m) {
     // xor eax, eax; mov [rcx], rax; mov [rcx+0x18], rax; mov rax, rcx; ret
     static const uint8_t cell[] = {0x33, 0xC0, 0x48, 0x89, 0x01, 0x48, 0x89, 0x41, 0x18, 0x48, 0x8B, 0xC1, 0xC3};
     FH2Hook *rows = nullptr, *cells = nullptr;
-    bool ok = code_matches(RVA_PAUSE_GRID_CALL + 5 - sizeof grid, grid, sizeof grid) && code_matches(RVA_NAV_CELL_CTOR, cell, sizeof cell);
+    // Fast & Furious (2.10.0): the same grid, 6 by 2, its locals elsewhere in the frame (kFF bytes, as its exe has them)
+    static const uint8_t ff_grid[] = {0xC7, 0x85, 0xF8, 0x02, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x48, 0x89, 0x75, 0x80, 0x4C, 0x8D, 0x8D,
+                                      0xF0, 0x02, 0x00, 0x00, 0x4C, 0x8D, 0x85, 0xF8, 0x02, 0x00, 0x00, 0x48, 0x8D, 0x55, 0x80, 0x48, 0x8D,
+                                      0x4D, 0xC0, 0xE8, 0x22, 0x57, 0xFE, 0xFF};
+    const uintptr_t ff_call = game_is_ff() ? game_at(g_base, RVA_PAUSE_GRID_CALL) : 0;
+    const bool grid_ok      = game_is_ff() ? ff_call && disk_data_equal(reinterpret_cast<const void*>(ff_call + 5 - sizeof ff_grid), ff_grid, sizeof ff_grid)
+                                           : code_matches(RVA_PAUSE_GRID_CALL + 5 - sizeof grid, grid, sizeof grid);
+    bool ok = grid_ok && code_matches(RVA_NAV_CELL_CTOR, cell, sizeof cell);
     if (ok) {
-        rows  = g_api->hook_call(m, "PauseMenu: navigation grid rows", reinterpret_cast<void*>(g_base + RVA_PAUSE_GRID_CALL),
+        rows  = g_api->hook_call(m, "PauseMenu: navigation grid rows", reinterpret_cast<void*>(game_at(g_base, RVA_PAUSE_GRID_CALL)),
                                  reinterpret_cast<void*>(&d_pause_grid), reinterpret_cast<void**>(&o_pause_grid));
-        cells = g_api->hook_function(m, "Navigation grid: empty cells", reinterpret_cast<void*>(g_base + RVA_NAV_CELL_CTOR),
+        cells = g_api->hook_function(m, "Navigation grid: empty cells", reinterpret_cast<void*>(game_at(g_base, RVA_NAV_CELL_CTOR)),
                                      reinterpret_cast<void*>(&d_nav_cell), reinterpret_cast<void**>(&o_nav_cell));
         // the cells first: a third row is never made without them
         ok = rows && cells && g_api->enable_hooks(m, cells) && g_api->enable_hooks(m, rows);
@@ -5294,7 +5410,10 @@ void** d_tile_command(void* page, void** out, int command) {
         std::scoped_lock lk{g_mu};
         j = g_tile_page[T];
     }
-    if (j < 0 || !o_car_packs || command != 0xFE) return o_tile_command[T][S](page, out, command);
+    // the page opens as the MODS tab's tiles open theirs: FH2's Car Packs handler, Fast & Furious's own event (2.10.0),
+    // whose command here is 0xFD
+    const bool can_open = game_is_ff() ? g_ff_hub_code : o_car_packs != nullptr;
+    if (j < 0 || !can_open || command != (game_is_ff() ? 0xFD : 0xFE)) return o_tile_command[T][S](page, out, command);
     if (out) *out = nullptr;   // the caller releases what it gets back
     slog(std::string("the ") + kTiles[T].name + " tile: opening a mod's page");
     open_hub_page(page, kHubTilePage + T);
@@ -5313,9 +5432,9 @@ void d_tile_handler(void* page) {
         std::scoped_lock lk{g_mu};
         j = g_tile_page[T];
     }
-    if (j < 0 || !o_car_packs) return o_tile_handler[T][S](page);
-    void* name = *reinterpret_cast<void**>(g_base + kTiles[T].names[S]);
-    if (!name || !reinterpret_cast<TileFocusedFn>(g_base + 0x0DC17D0)(page, name)) return o_tile_handler[T][S](page);
+    if (j < 0 || !(game_is_ff() ? g_ff_hub_code : o_car_packs != nullptr)) return o_tile_handler[T][S](page);
+    void* name = *reinterpret_cast<void**>(game_at(g_base, kTiles[T].names[S]));
+    if (!name || !reinterpret_cast<TileFocusedFn>(game_at(g_base, 0x0DC17D0))(page, name)) return o_tile_handler[T][S](page);
     slog(std::string("the ") + kTiles[T].name + " tile: opening a mod's page");
     open_hub_page(page, kHubTilePage + T);
 }
@@ -5328,11 +5447,13 @@ void* const kTileDetours[kTileCount][2] = {
 // Whether tile t's code is as expected, for its kind.
 bool tile_code_matches(std::size_t t) {
     bool ok = true;
+    const bool ff = game_is_ff();
     if (kTiles[t].calls[0]) {
-        // mov r8d, 0xFE; mov rcx, rbx; call 0x140CB47B0
+        // mov r8d, 0xFE; mov rcx, rbx; call 0x140CB47B0 (Fast & Furious: 0xFD, and no PORSCHE tab)
         for (uintptr_t call : kTiles[t].calls) {
+            if (ff && !game_rva(call)) continue;
             const int32_t rel = static_cast<int32_t>(0x0CB47B0 - (call + 5));
-            uint8_t expect[14] = {0x41, 0xB8, 0xFE, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xCB, 0xE8};
+            uint8_t expect[14] = {0x41, 0xB8, static_cast<uint8_t>(ff ? 0xFD : 0xFE), 0x00, 0x00, 0x00, 0x48, 0x8B, 0xCB, 0xE8};
             std::memcpy(expect + 10, &rel, 4);
             ok = ok && code_matches(call - 9, expect, sizeof expect);
         }
@@ -5342,6 +5463,14 @@ bool tile_code_matches(std::size_t t) {
     for (int c = 0; c < 2; ++c) {
         const uintptr_t h = kTiles[t].handlers[c];
         if (!h) continue;   // the tile has no second one
+        if (ff) {
+            // Fast & Furious's checks the online flag first, then the focus: its own bytes, down to that call
+            static const uint8_t forza_hub[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0xE8, 0x82, 0x29, 0x4C, 0xFF, 0x80, 0xB8,
+                                                0x10, 0x26, 0x00, 0x00, 0x00, 0x75, 0x5F, 0x48, 0x8B, 0x15, 0x32, 0xAA, 0x07, 0x02, 0x48, 0x8B,
+                                                0xCB, 0xE8, 0x5A, 0x37, 0x00, 0x00};
+            ok = ok && h == 0x0DBE2D0 && disk_data_equal(reinterpret_cast<const void*>(game_at(g_base, h)), forza_hub, sizeof forza_hub);
+            continue;
+        }
         const int32_t name_rel = static_cast<int32_t>(kTiles[t].names[c] - (h + 13));
         const int32_t call_rel = static_cast<int32_t>(0x0DC17D0 - (h + 21));
         uint8_t expect[21] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x15, 0, 0, 0, 0, 0x48, 0x8B, 0xD9, 0xE8};
@@ -5364,11 +5493,12 @@ void hook_tiles(FH2Mod* m) {
         std::vector<FH2Hook*> made;
         for (int c = 0; c < 2 && ok; ++c) {
             if (!kTiles[t].calls[c] && !kTiles[t].handlers[c]) continue;   // the tile has no second one
+            if (game_is_ff() && !game_rva(kTiles[t].calls[c] ? kTiles[t].calls[c] : kTiles[t].handlers[c])) continue;   // no PORSCHE tab
             const std::string name = std::string(kTiles[t].name) + " tile" + (c ? " (PORSCHE tab)" : "");
             FH2Hook* h = kTiles[t].calls[0]
-                             ? g_api->hook_call(m, name.c_str(), reinterpret_cast<void*>(g_base + kTiles[t].calls[c]), kTileDetours[t][c],
+                             ? g_api->hook_call(m, name.c_str(), reinterpret_cast<void*>(game_at(g_base, kTiles[t].calls[c])), kTileDetours[t][c],
                                                 reinterpret_cast<void**>(&o_tile_command[t][c]))
-                             : g_api->hook_function(m, name.c_str(), reinterpret_cast<void*>(g_base + kTiles[t].handlers[c]), kTileDetours[t][c],
+                             : g_api->hook_function(m, name.c_str(), reinterpret_cast<void*>(game_at(g_base, kTiles[t].handlers[c])), kTileDetours[t][c],
                                                     reinterpret_cast<void**>(&o_tile_handler[t][c]));
             ok = h != nullptr;
             if (h) made.push_back(h);
@@ -5411,6 +5541,7 @@ void d_pause_menu_wire(void* page) {
     g_hub_builds = 0;
     o_pause_menu_wire(page);
     wire_installed_tile(page);
+    if (game_is_ff()) wire_ff_hub_tiles(page);
     if (g_exit_tile) wire_exit_tile(page);
     // the MODS tab's tiles aren't there: the game isn't reading the platform's files. Logged once a session; the
     // player is told only when a mod has settings, links or pages there to miss, and once for each platform version.
@@ -5469,13 +5600,15 @@ bool show_marketplace_tab(FH2Mod* m) {
     bool ok = true;
     for (uintptr_t rva : RVA_MARKETPLACE_HIDE) {
         if (code_matches(rva, show, sizeof show)) continue;   // Extra Options' EnableMarketplace
-        FH2Hook* p = g_api->patch_bytes(m, "Marketplace tab: show", reinterpret_cast<void*>(g_base + rva), hide, show, sizeof show);
+        FH2Hook* p = g_api->patch_bytes(m, "Marketplace tab: show", reinterpret_cast<void*>(game_at(g_base, rva)), hide, show, sizeof show);
         ok = p && g_api->enable_hooks(m, p) && ok;
     }
     return ok;
 }
 
-bool g_hub_files = false;   // the tab's files were written
+
+// Fast & Furious's PauseMenu wiring saves one register fewer (no r12/r13 pair: push r14, r15 after rdi); kFF bytes.
+constexpr uint8_t kFFPauseMenuWire[] = {0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xAC, 0x24, 0x58, 0xFD, 0xFF};
 
 void hook_hub() {
     struct Check {
@@ -5507,8 +5640,16 @@ void hook_hub() {
                  "opens the list that stands in for it");
     };
     if (!g_hub_files) return;
+    const bool ff = game_is_ff();   // no Marketplace tiles to check or hook (2.10.0): the borrowed handler instead
+    if (ff && !(g_ff_hub_code = ff_hub_code_ok())) {
+        slog("the FORZA HORIZON 2 tile's code doesn't look as expected; no MODS tab");
+        undo_files();
+        return;
+    }
     for (const Check& c : checks)
-        if (!code_matches(c.rva, c.bytes.data(), c.bytes.size())) {
+        if (!(ff && (c.rva == RVA_TILE_CAR_PACKS || c.rva == RVA_TILE_EXPANSIONS || c.rva == RVA_TILE_EXTRAS || c.rva == RVA_TILE_VIP)) &&
+            !(ff && c.rva == RVA_PAUSE_MENU_WIRE ? code_matches(c.rva, kFFPauseMenuWire, sizeof kFFPauseMenuWire)
+                                                 : code_matches(c.rva, c.bytes.data(), c.bytes.size()))) {
             char b[16];
             std::snprintf(b, sizeof b, "%llX", static_cast<unsigned long long>(c.rva));
             slog(std::string("the game's code at game+") + b + " doesn't look as expected; no MODS tab");
@@ -5531,12 +5672,13 @@ void hook_hub() {
     std::vector<FH2Hook*> made;
     bool ok = true;
     for (const H& h : hooks) {
-        FH2Hook* k = g_api->hook_function(m, h.name, reinterpret_cast<void*>(g_base + h.rva), h.detour, reinterpret_cast<void**>(h.original));
+        if (ff) break;
+        FH2Hook* k = g_api->hook_function(m, h.name, reinterpret_cast<void*>(game_at(g_base, h.rva)), h.detour, reinterpret_cast<void**>(h.original));
         ok         = ok && k;
         if (k) made.push_back(k);
     }
-    void** slot = reinterpret_cast<void**>(g_base + RVA_HUD_PAGE_VT_SLOT);
-    if (!readable(slot, 8) || *slot != reinterpret_cast<void*>(g_base + RVA_HUD_PAGE_LOADED)) {
+    void** slot = reinterpret_cast<void**>(game_at(g_base, RVA_HUD_PAGE_VT_SLOT));
+    if (!readable(slot, 8) || *slot != reinterpret_cast<void*>(game_at(g_base, RVA_HUD_PAGE_LOADED))) {
         slog("the HUD page's vtable doesn't look as expected; no MODS tab");
         undo_files();
         return;
@@ -5545,8 +5687,8 @@ void hook_hub() {
                                           reinterpret_cast<void**>(&o_hud_page_loaded));
     ok = ok && loaded;
     if (loaded) made.push_back(loaded);
-    void** bslot = reinterpret_cast<void**>(g_base + RVA_HUD_PAGE_BUTTON_SLOT);
-    if (!readable(bslot, 8) || *bslot != reinterpret_cast<void*>(g_base + RVA_PAGE_BUTTON)) {
+    void** bslot = reinterpret_cast<void**>(game_at(g_base, RVA_HUD_PAGE_BUTTON_SLOT));
+    if (!readable(bslot, 8) || *bslot != reinterpret_cast<void*>(game_at(g_base, RVA_PAGE_BUTTON))) {
         slog("the HUD page's vtable doesn't look as expected; no MODS tab");
         for (FH2Hook* k : made) g_api->disable_hooks(m, k);
         undo_files();
@@ -5556,7 +5698,7 @@ void hook_hub() {
                                           reinterpret_cast<void**>(&o_hud_page_button));
     ok = ok && button;
     if (button) made.push_back(button);
-    FH2Hook* wire = g_api->hook_function(m, "PauseMenu: wire the tiles", reinterpret_cast<void*>(g_base + RVA_PAUSE_MENU_WIRE),
+    FH2Hook* wire = g_api->hook_function(m, "PauseMenu: wire the tiles", reinterpret_cast<void*>(game_at(g_base, RVA_PAUSE_MENU_WIRE)),
                                          reinterpret_cast<void*>(&d_pause_menu_wire), reinterpret_cast<void**>(&o_pause_menu_wire));
     ok = ok && wire;
     if (wire) made.push_back(wire);
@@ -5567,7 +5709,7 @@ void hook_hub() {
         undo_files();
         return;
     }
-    if (!show_marketplace_tab(m)) slog("the code that hides the Marketplace tab doesn't look as expected; MODS shows only with Extra Options' EnableMarketplace");
+    if (!ff && !show_marketplace_tab(m)) slog("the code that hides the Marketplace tab doesn't look as expected; MODS shows only with Extra Options' EnableMarketplace");
     g_sounds_ok = true;
     g_hub_ready = true;   // Pause > Settings > MODS opens YOUR MODS from now on
     {
@@ -5637,13 +5779,13 @@ uint64_t d_hud_shown(void* page, void* b, void* c, void* d) {
 // has a layer or the pop-ups track the page, the slot is checked in the exe on disk as well; a change made
 // outside the platform is still refused by hook_pointer's own check. Without either the check is 2.8.0's.
 bool hud_shown_slot_ok(void** slot) {
-    const uint64_t original = 0x140000000ull + RVA_HUD_SHOWN;
-    const bool as_built     = readable(slot, 8) && *slot == reinterpret_cast<void*>(g_base + RVA_HUD_SHOWN);
+    const uint64_t original = game_pointer(0x140000000ull + RVA_HUD_SHOWN);
+    const bool as_built     = readable(slot, 8) && *slot == reinterpret_cast<void*>(game_at(g_base, RVA_HUD_SHOWN));
     if (!hud_layer_active() && !popups_track_page()) return as_built;
-    return as_built || (readable(slot, 8) && disk_bytes_equal(slot, &original, 8));
+    return as_built || (original && readable(slot, 8) && disk_data_equal(slot, &original, 8));
 }
 void hook_hud_shown(FH2Mod* m) {
-    void** slot = reinterpret_cast<void**>(g_base + RVA_HUD_SHOWN_SLOT);
+    void** slot = reinterpret_cast<void**>(game_at(g_base, RVA_HUD_SHOWN_SLOT));
     if (!hud_shown_slot_ok(slot)) {
         slog(g_hud_notice ? "the freeroam HUD's vtable doesn't look as expected; no notice about the mods on the HUD"
                           : "the freeroam HUD's vtable doesn't look as expected; a mod's page that was opening keeps its crash mark "
@@ -6135,10 +6277,10 @@ void show_pending_box(void* page, bool tile_page) {
 FH2Hook* hook_title(FH2Mod* m) {
     const uint8_t on_start[]  = {0x8B, 0x81, 0x48, 0x04, 0x00, 0x00, 0x83, 0xE8, 0x03, 0x83, 0xF8, 0x01};   // the state at +0x448, 3 and 4
     const uint8_t a_handler[] = {0xBA, 0x12, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xCE, 0xE8, 0xDE, 0xB6, 0x58, 0x00};   // A (18) registered
-    void** slot = reinterpret_cast<void**>(g_base + RVA_SPLASH_BUTTON_SLOT);
+    void** slot = reinterpret_cast<void**>(game_at(g_base, RVA_SPLASH_BUTTON_SLOT));
     if (!code_matches(RVA_SPLASH_ON_START + 0x27, on_start, sizeof on_start) ||
         !code_matches(RVA_SPLASH_A_HANDLER, a_handler, sizeof a_handler) || !readable(slot, 8) ||
-        *slot != reinterpret_cast<void*>(g_base + RVA_PAGE_BUTTON)) {
+        *slot != reinterpret_cast<void*>(game_at(g_base, RVA_PAGE_BUTTON))) {
         slog("the title screen's code doesn't look as expected; no title-screen entries");
         clear_file(&g_owner_mod, kTitleFile);
         return nullptr;
@@ -6164,7 +6306,7 @@ void early_find_property(void* game) {
     static const uint8_t kFind[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48};
     if (!code_matches(RVA_FIND_PROPERTY, kFind, sizeof kFind)) return;   // hook_game says why
     FH2Mod* m  = &g_owner_mod;
-    FH2Hook* h = g_api->hook_function(m, "AVUI::Type::FindProperty", reinterpret_cast<void*>(g_base + RVA_FIND_PROPERTY),
+    FH2Hook* h = g_api->hook_function(m, "AVUI::Type::FindProperty", reinterpret_cast<void*>(game_at(g_base, RVA_FIND_PROPERTY)),
                                       reinterpret_cast<void*>(&d_find_property), reinterpret_cast<void**>(&o_find_property));
     if (!h) return;
     g_find_early = true;   // made: hook_game's enable_hooks turns it on with the rest if it isn't on yet
@@ -6230,9 +6372,9 @@ void hook_game() {
     };
     g_popup_ok = true;
     for (const Check& c : popup_checks) g_popup_ok = g_popup_ok && code_matches(c.rva, c.bytes.data(), c.bytes.size());
-    void** loc_vt = reinterpret_cast<void**>(g_base + RVA_LOCSTRING_VT);
+    void** loc_vt = reinterpret_cast<void**>(game_at(g_base, RVA_LOCSTRING_VT));
     g_popup_ok    = g_popup_ok && readable(loc_vt, sizeof g_loc_vt) &&
-                 reinterpret_cast<uintptr_t>(loc_vt[7]) == g_base + RVA_LOCSTRING_TEXT;
+                 reinterpret_cast<uintptr_t>(loc_vt[7]) == game_at(g_base, RVA_LOCSTRING_TEXT);
     if (g_popup_ok) {
         std::memcpy(g_loc_vt, loc_vt, sizeof g_loc_vt);
         g_loc_vt[7] = reinterpret_cast<void*>(&fake_text);
@@ -6244,12 +6386,15 @@ void hook_game() {
     // and the handler's call then close (S6), as the exe on disk has them.
     {
         static const uint8_t events[]  = {0x83, 0xFA, 0x07, 0x77, 0x74, 0x48, 0x63, 0xC2, 0x48};   // events above 7 register nothing
-        static const uint8_t event3[]  = {0x3B, 0x87, 0xDD, 0x00};                                 // event 3's jump-table entry: slot 1
+        // event 3's jump-table entry: slot 1 (game+0xDD873B in FH2; an offset, so the running game's own)
+        const auto entry3              = static_cast<uint32_t>(game_rva(0xDD873B));
+        uint8_t event3[4];
+        std::memcpy(event3, &entry3, 4);
         static const uint8_t slot_b[]  = {0xB8, 0x2D, 0x00, 0x00, 0x00, 0xC3};                     // slot 1 -> key 45 (B)
         static const uint8_t invoke[]  = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0x48, 0x8B, 0x49, 0x20, 0x48, 0x85,
                                           0xC9, 0x74, 0x06, 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x10, 0x80, 0x7B, 0x28, 0x00, 0x74, 0x0D};
-        auto at = [](uintptr_t rva) { return reinterpret_cast<const void*>(g_base + rva); };
-        g_box_back_ok = g_popup_ok && disk_bytes_equal(at(0xDD871A), events, sizeof events) && disk_bytes_equal(at(0xDD87E8), event3, sizeof event3) &&
+        auto at = [](uintptr_t rva) { return reinterpret_cast<const void*>(game_at(g_base, rva)); };
+        g_box_back_ok = g_popup_ok && disk_bytes_equal(at(0xDD871A), events, sizeof events) && entry3 && disk_data_equal(at(0xDD87E8), event3, sizeof event3) &&
                         disk_bytes_equal(at(0xB04A21), slot_b, sizeof slot_b) && disk_bytes_equal(at(0xDE7280), invoke, sizeof invoke);
         if (g_popup_ok && !g_box_back_ok)
             slog("the message box's B button can't be wired: the game's code isn't as expected; B closes mods' boxes without telling the mod");
@@ -6262,11 +6407,11 @@ void hook_game() {
     FH2Mod* m = &g_owner_mod;
     FH2Hook* title = g_title_page ? hook_title(m) : nullptr;
     if ((!g_find_early.load() &&
-         !g_api->hook_function(m, "AVUI::Type::FindProperty", reinterpret_cast<void*>(g_base + RVA_FIND_PROPERTY),
+         !g_api->hook_function(m, "AVUI::Type::FindProperty", reinterpret_cast<void*>(game_at(g_base, RVA_FIND_PROPERTY)),
                                reinterpret_cast<void*>(&d_find_property), reinterpret_cast<void**>(&o_find_property))) ||
-        !g_api->hook_function(m, "PauseOptionsMenu: wire the tiles", reinterpret_cast<void*>(g_base + RVA_PAUSE_WIRE_TILES),
+        !g_api->hook_function(m, "PauseOptionsMenu: wire the tiles", reinterpret_cast<void*>(game_at(g_base, RVA_PAUSE_WIRE_TILES)),
                               reinterpret_cast<void*>(&d_wire_tiles), reinterpret_cast<void**>(&o_wire_tiles)) ||
-        !g_api->hook_function(m, "HUD options scene record", reinterpret_cast<void*>(g_base + RVA_HUD_SCENE_RECORD),
+        !g_api->hook_function(m, "HUD options scene record", reinterpret_cast<void*>(game_at(g_base, RVA_HUD_SCENE_RECORD)),
                               reinterpret_cast<void*>(&d_hud_scene), reinterpret_cast<void**>(&o_hud_scene)) ||
         !g_api->enable_hooks(m, nullptr)) {
         slog("hooking the Settings page failed; no Mods tile or MODS tab");
@@ -7614,13 +7759,13 @@ uint8_t* settings_hud_descriptor(const char* name, void* getter, int kind) {
     std::scoped_lock lk{g_desc_mu};
     switch (kind) {
         case 0: return new_descriptor(name, getter, reinterpret_cast<void*>(&hud_set), nullptr);
-        case 1: return new_descriptor(name, getter, reinterpret_cast<void*>(&hud_set), reinterpret_cast<TypeFn>(g_base + RVA_BOOL_TYPE)(0));
+        case 1: return new_descriptor(name, getter, reinterpret_cast<void*>(&hud_set), reinterpret_cast<TypeFn>(game_at(g_base, RVA_BOOL_TYPE))(0));
         case 2:
             if (!g_sliders_ok) return nullptr;
             return new_descriptor(name, getter, reinterpret_cast<void*>(&hud_set), nullptr, RVA_FLOAT_PROPERTY);
         case 3:
             if (!code_matches(RVA_BADGE_TYPE, string_type, sizeof string_type)) return nullptr;
-            return new_descriptor(name, getter, reinterpret_cast<void*>(&hud_set), reinterpret_cast<TypeFn>(g_base + RVA_BADGE_TYPE)(0));
+            return new_descriptor(name, getter, reinterpret_cast<void*>(&hud_set), reinterpret_cast<TypeFn>(game_at(g_base, RVA_BADGE_TYPE))(0));
         default: return nullptr;
     }
 }
@@ -7629,7 +7774,7 @@ uint8_t* settings_hud_descriptor(const char* name, void* getter, int kind) {
 // itself off. Only calls are inside the __try.
 bool settings_notify(void* obj, void* desc, uint32_t* code) {
     __try {
-        reinterpret_cast<NotifyFn>(g_base + RVA_NOTIFY_PROP)(obj, desc);
+        reinterpret_cast<NotifyFn>(game_at(g_base, RVA_NOTIFY_PROP))(obj, desc);
         return true;
     } __except (*code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
         return false;

@@ -13,6 +13,7 @@
 //  - The car build (game+0x1056210) runs on the game's loading threads, several at once. Both hooks work on the
 //    build's own frame and on the model data it is filling, and on g_parts, which is set before the hooks go in and
 //    never changed after. They make no game calls.
+#include "game.hpp"
 #include "spacers.hpp"
 
 #include "platform.hpp"
@@ -100,7 +101,7 @@ bool code_as_expected() {
         const SpacerCodeCheck& c = kSpacerCodeChecks[i];
         uint8_t want[256];
         const std::size_t n = spacer_parse_hex(c.hex, want, sizeof want);
-        if (!n || !disk_bytes_equal(reinterpret_cast<const void*>(g_base + c.rva), want, n)) {
+        if (!n || !disk_bytes_equal(reinterpret_cast<const void*>(game_at(g_base, c.rva)), want, n)) {
             char b[256];
             std::snprintf(b, sizeof b, "off: game+0x%X (%s) doesn't match the exe on disk", static_cast<unsigned>(c.rva), c.what);
             log_line(g_owner.name, b);
@@ -122,14 +123,19 @@ void start_thread() {
         log_line(g_owner.name, "off: the game exe couldn't be read from the game folder, so the code the spacers need can't be checked");
         return;
     }
+    // In Fast & Furious, at its own offsets for FH2's (game.hpp), when it has them all.
+    if (!game_rvas({kRvaPrepare, kRvaBuildSlots, kRvaBuildTrack})) {
+        log_line(g_owner.name, std::string("off: the code the spacers need has no counterpart in ") + game().name);
+        return;
+    }
     if (!code_as_expected()) return;
     FH2Hook* h[3] = {
-        g_api->hook_function(&g_owner, "sqlite3Prepare (wheel spacers in a car's parts list)", reinterpret_cast<void*>(g_base + kRvaPrepare),
+        g_api->hook_function(&g_owner, "sqlite3Prepare (wheel spacers in a car's parts list)", reinterpret_cast<void*>(game_at(g_base, kRvaPrepare)),
                              reinterpret_cast<void*>(&d_prepare), reinterpret_cast<void**>(&o_prepare)),
         g_api->hook_instruction(&g_owner, "the car build: its copy of the parts (wheel spacers)",
-                                reinterpret_cast<void*>(g_base + kRvaBuildSlots), &on_slots, nullptr),
+                                reinterpret_cast<void*>(game_at(g_base, kRvaBuildSlots)), &on_slots, nullptr),
         g_api->hook_instruction(&g_owner, "the car build: the track widths (wheel spacers)",
-                                reinterpret_cast<void*>(g_base + kRvaBuildTrack), &on_track, nullptr),
+                                reinterpret_cast<void*>(game_at(g_base, kRvaBuildTrack)), &on_track, nullptr),
     };
     // The build's two first: a spacer fitted from the shop needs them, so the shop's list comes last.
     bool all = h[0] && h[1] && h[2] && o_prepare;

@@ -16,6 +16,7 @@
 // whole process (several GB under Azimuth: only the newest is kept). The
 // report names each of those DLLs' PDB (GUID and age), for symbols later.
 #include "hud_layer.hpp"
+#include "game.hpp"
 #include "platform.hpp"
 #include "platform_version.h"
 
@@ -95,7 +96,7 @@ void where(const void* p, char* out, std::size_t n) {
                       static_cast<unsigned long long>(c - g_dlls[i].base));
         return;
     }
-    if (const char* game = static_cast<const char*>(find_game()); game && c >= game && c < game + kGameSizeOfImage) {
+    if (const char* game = static_cast<const char*>(find_game()); game && c >= game && c < game + fh2platform::game().size) {
         std::snprintf(out, n, "game+0x%llX", static_cast<unsigned long long>(c - game));
         return;
     }
@@ -365,16 +366,16 @@ void install_crash_handler(const std::vector<LoadedDll>& mods) {
         d.base = m.base;
         d.size = m.size;
     }
-    lstrcpynW(g_dir, (azimuth_dir() / L"fh2-mods").c_str(), MAX_PATH);
+    lstrcpynW(g_dir, (mods_dir()).c_str(), MAX_PATH);
     // Keep the ten newest reports (a .txt and a .dmp each).
     std::error_code ec;
     std::vector<std::filesystem::path> old;
-    for (const auto& e : std::filesystem::directory_iterator(azimuth_dir() / L"fh2-mods" / L"crashes", ec))
+    for (const auto& e : std::filesystem::directory_iterator(mods_dir() / L"crashes", ec))
         if (e.path().filename().wstring().rfind(L"crash-", 0) == 0) old.push_back(e.path());
     std::sort(old.begin(), old.end());
     for (std::size_t i = 0; i + 20 < old.size(); ++i) std::filesystem::remove(old[i], ec);
     // fh2-mods\platform-dump.txt saying "full": a full-memory dump while chasing a crash.
-    if (FILE* f = _wfopen((azimuth_dir() / L"fh2-mods" / L"platform-dump.txt").c_str(), L"r")) {
+    if (FILE* f = _wfopen((mods_dir() / L"platform-dump.txt").c_str(), L"r")) {
         char word[16] = {};
         g_full_dump   = std::fscanf(f, "%15s", word) == 1 && _stricmp(word, "full") == 0;
         std::fclose(f);

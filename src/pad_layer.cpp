@@ -172,7 +172,7 @@ template <class T> bool rd(uintptr_t a, T& v) { return a >= 0x10000 && safe_copy
 // object with its vtable.
 bool manager(uintptr_t base, uintptr_t* mgr) {
     uintptr_t vt = 0;
-    return base && rd(base + RVA_MANAGER, *mgr) && *mgr && rd(*mgr, vt) && vt == base + RVA_MANAGER_VT;
+    return base && rd(game_at(base, RVA_MANAGER), *mgr) && *mgr && rd(*mgr, vt) && vt == game_at(base, RVA_MANAGER_VT);
 }
 
 // Which of the manager's slots `at` is, or -1 if it isn't the start of one.
@@ -299,7 +299,8 @@ DWORD WINAPI deliver(LPVOID) {
 
 bool code_ok(uintptr_t base, const CodeCheck& c) {
     unsigned char got[sizeof c.bytes];
-    return c.n <= sizeof got && safe_copy(got, reinterpret_cast<const void*>(base + c.rva), c.n) && std::memcmp(got, c.bytes, c.n) == 0;
+    const uintptr_t at = game_at(base, c.rva);   // FH2's site in the running game (game.hpp), compared as code
+    return at && c.n <= sizeof got && safe_copy(got, reinterpret_cast<const void*>(at), c.n) && game_code_like(got, c.bytes, c.n);
 }
 
 // The code the pad layer rests on, checked in memory: "" if it's as expected, else what doesn't match.
@@ -321,7 +322,7 @@ DWORD WINAPI start_thread(LPVOID) {
         return 0;
     }
     g_base.store(base);
-    FH2Hook* h = g_api->hook_function(&g_owner, "controller: taken controls (pad layer)", reinterpret_cast<void*>(base + RVA_RELEASE),
+    FH2Hook* h = g_api->hook_function(&g_owner, "controller: taken controls (pad layer)", reinterpret_cast<void*>(game_at(base, RVA_RELEASE)),
                                       reinterpret_cast<void*>(&d_release), reinterpret_cast<void**>(&o_release));
     if (!h || !g_api->enable_hooks(&g_owner, h)) {
         if (h) g_api->disable_hooks(&g_owner, h);

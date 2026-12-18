@@ -1,0 +1,24 @@
+# Fast & Furious offsets found by hand, for make_offsets.py: <fh2 rva> <ff rva> <c|d|s> <how>.
+# Each was read from both exes (the 24 Nov 2015 FH2 one and the 27 Jul 2015 Fast & Furious one).
+
+# The game's HUD suspend (hud_layer.cpp's hold, popups.cpp's suspend read). FH2 sets and clears the prioritiser's
+# +0xA8 inline; Fast & Furious calls a leaf for each (mov byte [rcx+0xA8],1 / 0; ret), with the same offset.
+078B161 07C1A10 c HUDModule's suspend sets the flag: in Fast & Furious the leaf it calls at 0x78ED82
+078B211 07C1A10 c HUDModuleAR's suspend sets the flag: the same leaf, called at 0x78EE32
+0785CE7 07BCD70 c the resume clears the flag: in Fast & Furious the leaf both resumes call
+# FH2 has one resume for both modules (folded); Fast & Furious keeps two identical copies, 0x7871B0 and 0x787210.
+0785CD0 07871B0 c the resume (module+0x50's shared_ptr, then the leaf above)
+
+# UI sounds (ui_rules.cpp's kUiSounds): the sound-name pointer table is in a slightly other order in Fast & Furious.
+2C5EFB8 2C9EF78 d the ERROR sound's name pointer (Fail_01; Fast & Furious has two pointers to it, 0x2C9EF78 in this table)
+1E0A5F8 1E32498 s the NOTIFY sound's name, "/Master/UI/Notification/HZ2_SFX_HUD_Notification_GenericOn_01"
+
+# The pause menu's tiles a mod's page can take over (settings.cpp's kTiles).
+# ACHIEVEMENTS: the same handler; its UI command is 0xFD where FH2's is 0xFE (checked as Fast & Furious's own bytes).
+0DBD62C 0DD972C c the ACHIEVEMENTS handler's mov r8d, <command> before its call to the UI command
+# FORZA HUB: Fast & Furious's handler checks the online flag before the focus (0xDDD240, FH2's 0xDC17D0).
+0DBE2D0 0DD9AC0 c the FORZA HUB tile's handler (its name global 0x2E54510, FH2's 0x2E10AA8)
+
+# A mod's message box: its B wired (settings.cpp's g_box_back_ok). The same code in both.
+0DD87E8 0DEF2E8 c the popup's handler registration: event 3's jump-table entry (in .text, after the function)
+0B04A21 0B3DFC1 c the slot-to-key leaf's case for slot 1 (mov eax, 0x2D; ret: B)

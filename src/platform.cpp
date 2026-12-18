@@ -28,6 +28,7 @@
 #include "hud_layer.hpp"
 #include "l10n.hpp"
 #include "lang.hpp"
+#include "game.hpp"
 #include "platform.hpp"
 #include "platform_version.h"
 #include "popups.hpp"
@@ -100,6 +101,11 @@ std::atomic<bool> g_first_write{false};
 std::mutex g_log_mu;
 FILE* g_log = nullptr;
 FILE* g_log_copy = nullptr; // fh2-mods\platform-logs\platform-<session id>.log
+// Lines from before the log is open: it's opened in the game's mods folder, once the game is known (game.hpp).
+// While the title gate waits for the launcher's pick, the log is fh2-mods\platform.log meanwhile (open_early_log),
+// and the lines are kept here too, for the game's own log if the pick is Fast & Furious.
+std::vector<std::string> g_log_pending;
+bool g_log_early = false;   // g_log is that early fh2-mods\platform.log (under g_log_mu)
 
 FH2ModApi g_api{};
 
@@ -111,19 +117,46 @@ std::string g_copies;     // the other copies in this process, for platform.log
 
 // ---- log -----------------------------------------------------------------------
 
-void log_line(const std::string& who, const std::string& text) {
+namespace {
+
+void write_log_line(const std::string& who, const std::string& text) {
     SYSTEMTIME t;
     GetLocalTime(&t);
+    char stamp[32];
+    std::snprintf(stamp, sizeof stamp, "%02u:%02u:%02u.%03u ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    const std::string line = stamp + (who.empty() ? std::string() : "[" + who + "] ") + text + "\n";
     std::scoped_lock lk{g_log_mu};
+    if ((!g_log && !g_log_copy) || g_log_early)
+        if (g_log_pending.size() < 2000) g_log_pending.push_back(line);
+    if (!g_log && !g_log_copy) return;
     for (FILE* f : {g_log, g_log_copy}) {
         if (!f) continue;
-        std::fprintf(f, "%02u:%02u:%02u.%03u %s%s%s", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds,
-                     who.empty() ? "" : "[", who.c_str(), who.empty() ? "" : "] ");
-        std::fputs(text.c_str(), f);
-        std::fputc('\n', f);
+        std::fputs(line.c_str(), f);
         std::fflush(f);
     }
 }
+
+} // namespace
+
+// The platform's own lines: in Fast & Furious, the folders they name are its own (fh2ff-mods, its title's).
+void log_line(const std::string& who, const std::string& text) { write_log_line(who, game_text(text)); }
+
+void open_early_log() {
+    std::error_code ec;
+    const fs::path dir = g_azimuth / "fh2-mods";
+    fs::create_directories(dir, ec);
+    FILE* log = _wfopen((dir / "platform.log").c_str(), L"w");
+    std::scoped_lock lk{g_log_mu};
+    if (!log || g_log || g_log_copy) {
+        if (log) std::fclose(log);
+        return;
+    }
+    g_log       = log;
+    g_log_early = true;
+    for (const auto& l : g_log_pending) std::fputs(l.c_str(), g_log);
+    std::fflush(g_log);
+}
+
 fs::path azimuth_dir() { return g_azimuth; }
 fs::path game_mount() { return g_game; }
 
@@ -275,7 +308,7 @@ bool this_copy_runs() {
 
 // ---- string tables -------------------------------------------------------------
 
-fs::path manifest_path() { return g_azimuth / "fh2-mods" / "platform-tables.txt"; }
+fs::path manifest_path() { return mods_dir() / "platform-tables.txt"; }
 
 // The tables written last time, and where (g_table_roots): "Table.str<TAB>roots" lines (platform.hpp). 2.8.0 wrote
 // the name alone, and takes the rest of a line for part of the name, as a table it never finds.
@@ -314,7 +347,7 @@ std::vector<std::string> split_lines(const char* s);   // below
 // lines, so this launch's first write of Main.str has them already, and an unchanged line needs no second write.
 std::vector<std::string> g_platform_lines;   // under g_mu
 bool g_platform_lines_read = false;
-fs::path platform_title_path() { return g_azimuth / "fh2-mods" / "platform-title.txt"; }
+fs::path platform_title_path() { return mods_dir() / "platform-title.txt"; }
 const std::vector<std::string>& platform_lines() {   // under g_mu
     if (!g_platform_lines_read) {
         g_platform_lines_read = true;
@@ -325,7 +358,7 @@ const std::vector<std::string>& platform_lines() {   // under g_mu
         }
         // 2.9.0's test builds kept them in the notices folder, where older platforms would show them
         std::error_code ec;
-        fs::remove(g_azimuth / "fh2-mods" / "notices" / "~platform.txt", ec);
+        fs::remove(mods_dir() / "notices" / "~platform.txt", ec);
     }
     return g_platform_lines;
 }
@@ -507,8 +540,6 @@ void refresh_notice(FH2Mod* m) {
 
 // ---- the game ------------------------------------------------------------------
 
-constexpr uint32_t kTimestamp   = 0x565501EDu; // forza_durango_release_final.exe, 24 Nov 2015
-constexpr uint32_t kSizeOfImage = kGameSizeOfImage;
 
 bool readable(const void* p, std::size_t n) {
     MEMORY_BASIC_INFORMATION mbi{};
@@ -520,14 +551,14 @@ bool readable(const void* p, std::size_t n) {
 // The headers are copied, not read in place: a region can be freed or changed between VirtualQuery
 // and the read (Azimuth mapping the game, another thread freeing memory), and a plain read then
 // faults in whichever thread is looking.
-bool is_game(const char* base) {
+bool is_game(const char* base, const GameInfo& g) {
     IMAGE_DOS_HEADER dos;
     IMAGE_NT_HEADERS64 nt;
     if (!readable(base, 0x1000) || !safe_copy(&dos, base, sizeof dos)) return false;
     if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 64 || dos.e_lfanew > 0x800) return false;
     if (!safe_copy(&nt, base + dos.e_lfanew, sizeof nt)) return false;
     return nt.Signature == IMAGE_NT_SIGNATURE && nt.FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
-           nt.FileHeader.TimeDateStamp == kTimestamp && nt.OptionalHeader.SizeOfImage == kSizeOfImage;
+           nt.FileHeader.TimeDateStamp == g.stamp && nt.OptionalHeader.SizeOfImage == g.size;
 }
 
 // clang's __try only catches a fault inside a call made in the block, not in a plain load or an
@@ -548,7 +579,11 @@ __attribute__((noinline)) bool safe_copy(void* dst, const void* src, std::size_t
 void* find_game() {
     static void* found = nullptr;
     if (found) return found;
-    if (launched_game() == Launched::other) return nullptr; // not FH2: no point searching
+    if (launched_game() == Launched::other) return nullptr; // not the game the mods are for: no point searching
+    return found = find_game_image(game());
+}
+
+void* find_game_image(const GameInfo& g) {
     SYSTEM_INFO si{};
     GetSystemInfo(&si);
     auto addr       = reinterpret_cast<uintptr_t>(si.lpMinimumApplicationAddress);
@@ -557,8 +592,8 @@ void* find_game() {
     while (addr < last && VirtualQuery(reinterpret_cast<void*>(addr), &mbi, sizeof(mbi)) == sizeof(mbi)) {
         const auto next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
         if (mbi.State == MEM_COMMIT && mbi.BaseAddress == mbi.AllocationBase && mbi.RegionSize >= 0x1000 &&
-            !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) && is_game(static_cast<const char*>(mbi.BaseAddress)))
-            return found = mbi.BaseAddress;
+            !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) && is_game(static_cast<const char*>(mbi.BaseAddress), g))
+            return mbi.BaseAddress;
         if (next <= addr) break;
         addr = next;
     }
@@ -714,7 +749,8 @@ FH2Mod* api_register(const FH2ModInfo* info) {
     return raw;
 }
 
-void api_log(FH2Mod* m, const char* line) { log_line(m ? m->name : "?", line ? line : ""); }
+// A mod's own line, as it wrote it (log_line would say fh2ff-mods for a mod's fh2-mods in Fast & Furious).
+void api_log(FH2Mod* m, const char* line) { write_log_line(m ? m->name : "?", line ? line : ""); }
 
 void touch(const char* table) {
     const std::string t = lower(table);
@@ -807,6 +843,27 @@ void api_set_notice(FH2Mod* m, const char* lines) {
 }
 
 void* api_game_base() { return find_game(); }
+// API 14. The caller's DLL is noted: it knows which game runs (note_asked_game).
+uint32_t api_game() {
+    note_asked_game(__builtin_return_address(0));
+    return game_is_ff() ? FH2MOD_GAME_FF : FH2MOD_GAME_FH2;
+}
+size_t api_read_game_file(FH2Mod* m, const char* zip, const char* name, void* buffer, size_t size) {
+    if (!m || !zip || !name || !*zip || !*name || std::strchr(zip, '/') || std::strchr(zip, '\\') || std::strstr(zip, "..")) return 0;
+    const auto mount = game_mount();
+    if (mount.empty()) return 0;
+    const std::vector<char> x = unzip_file(mount / L"media" / widen(zip), name);
+    if (x.empty()) {
+        log_line(m->name, std::string("read_game_file: no ") + name + " in media\\" + zip);
+        return 0;
+    }
+    if (buffer) std::memcpy(buffer, x.data(), x.size() < size ? x.size() : size);
+    return x.size();
+}
+uintptr_t api_game_offset(uintptr_t fh2) {
+    note_asked_game(__builtin_return_address(0));
+    return game_rva(fh2);
+}
 
 void* api_wait_for_game(uint32_t timeout_ms) {
     const ULONGLONG until = timeout_ms == 0xFFFFFFFFu ? ~0ull : GetTickCount64() + timeout_ms;
@@ -1050,11 +1107,11 @@ bool is_the_fh2mp(const std::wstring& dll) {
         if (!g_fh2mp_dll.empty()) return lower_w(g_fh2mp_dll) == l;
     }
     std::error_code ec;
-    if (fs::is_regular_file(g_azimuth / "fh2-mods" / "FH2MP.dll", ec)) return false;
+    if (fs::is_regular_file(mods_dir() / "FH2MP.dll", ec)) return false;
     std::wstring only;
     int n = 0;
     for (const auto& r : remembered_fh2mp())
-        if (fs::is_regular_file(g_azimuth / "fh2-mods" / r, ec)) {
+        if (fs::is_regular_file(mods_dir() / r, ec)) {
             only = r;
             ++n;
         }
@@ -1282,7 +1339,7 @@ FH2Mod g_online_owner = make_online_owner();   // owns FH2Platform.Online; never
 
 // Whether a DLL exports fh2mod_init, read from the file without loading it: 1 yes, 0 no, -1
 // can't tell (then it's loaded as before).
-int exports_init_in(const char* file, std::size_t size) {
+int exports_init_in(const char* file, std::size_t size, const char* want) {
     __try {
         const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(file);
         if (size < 0x400 || dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 64 ||
@@ -1306,7 +1363,8 @@ int exports_init_in(const char* file, std::size_t size) {
         if (!names) return ed ? 0 : -1;
         for (DWORD i = 0; i < ed->NumberOfNames && i < 100000; ++i) {
             const char* name = at(names[i]);
-            if (name && file + size - name > 12 && std::memcmp(name, "fh2mod_init", 12) == 0) return 1;
+            const std::size_t len = std::strlen(want) + 1;
+            if (name && static_cast<std::size_t>(file + size - name) > len && std::memcmp(name, want, len) == 0) return 1;
         }
         return 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1314,7 +1372,7 @@ int exports_init_in(const char* file, std::size_t size) {
     }
 }
 
-int exports_init(const fs::path& dll) {
+int exports_init(const fs::path& dll, const char* want = "fh2mod_init") {
     HANDLE f = CreateFileW(dll.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
                            nullptr);
     if (f == INVALID_HANDLE_VALUE) return -1;
@@ -1323,7 +1381,7 @@ int exports_init(const fs::path& dll) {
     if (GetFileSizeEx(f, &size) && size.QuadPart > 0 && size.QuadPart < (1ll << 31))
         if (HANDLE map = CreateFileMappingW(f, nullptr, PAGE_READONLY, 0, 0, nullptr)) {
             if (const void* view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0)) {
-                found = exports_init_in(static_cast<const char*>(view), static_cast<std::size_t>(size.QuadPart));
+                found = exports_init_in(static_cast<const char*>(view), static_cast<std::size_t>(size.QuadPart), want);
                 UnmapViewOfFile(view);
             }
             CloseHandle(map);
@@ -1346,43 +1404,87 @@ DWORD WINAPI load_mods(LPVOID) {
     g_loader_thread = GetCurrentThreadId();
     g_mods_ready    = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::error_code ec;
-    fs::create_directories(g_azimuth / "fh2-mods", ec);
-    g_log = _wfopen((g_azimuth / "fh2-mods" / "platform.log").c_str(), L"w");
-    {
-        FILE* copy = start_session();
-        std::scoped_lock lk{g_log_mu};
-        g_log_copy = copy;
-    }
     // A build named other than its version (-DFH2MOD_PLATFORM_BUILD="2.9.0 dev", CMakeLists.txt) says it isn't a release.
     const bool release = std::strcmp(PLATFORM_BUILD_STR, FH2MOD_PLATFORM_VERSION) == 0;
     plog(std::string("FH2 Mod Platform ") + FH2MOD_PLATFORM_VERSION + " (API " + std::to_string(FH2MOD_API_VERSION) +
          ") in " + narrow(g_azimuth.wstring()) + (release ? "" : "; this is the " PLATFORM_BUILD_STR " build, not a release"));
     plog("loaded as " + narrow(g_self_name) + (g_copies.empty() ? "" : "; " + g_copies));
-    plog(session_line());
-    plog(g_game.empty() ? "couldn't find the game's Mount folder; game text, file and database changes are off"
-                        : "game folder " + narrow(g_game.wstring()));
+    // The log, the session's files and everything after them are in the game's own mods folder (fh2-mods, or
+    // fh2ff-mods for Fast & Furious), so they wait until the game is known. Its lines until then are kept.
+    // With an early fh2-mods\platform.log (open_early_log), an FH2 pick (or another game's) carries on in it; a
+    // Fast & Furious pick ends it with a line saying where the log went, and the game's own log gets every line.
+    const auto open_log = [&] {
+        set_mods_folder(game().mods);
+        fs::create_directories(mods_dir(), ec);
+        bool keep = false;
+        {
+            std::scoped_lock lk{g_log_mu};
+            if (g_log_early) {
+                keep = fs::equivalent(mods_dir(), g_azimuth / "fh2-mods", ec);
+                if (!keep) {
+                    std::fprintf(g_log, "%s was picked: this session's log is %s\n", game().name,
+                                 narrow((mods_dir() / "platform.log").wstring()).c_str());
+                    std::fclose(g_log);
+                    g_log = nullptr;
+                }
+                g_log_early = false;
+            }
+        }
+        FILE* log  = keep ? nullptr : _wfopen((mods_dir() / "platform.log").c_str(), L"w");
+        FILE* copy = start_session();
+        std::scoped_lock lk{g_log_mu};
+        if (!keep) g_log = log;
+        g_log_copy = copy;
+        for (FILE* f : {keep ? nullptr : g_log, g_log_copy})
+            if (f) {
+                for (const auto& l : g_log_pending) std::fputs(l.c_str(), f);
+                std::fflush(f);
+            }
+        g_log_pending.clear();
+    };
     // Azimuth 1.0.1 runs other Forza games too. Told to start one of those straight away, the
     // platform does nothing at all.
     if (const std::string other = other_game_on_command_line(); !other.empty()) {
-        plog("Azimuth was started for " + other + ", not Forza Horizon 2: no mods are loaded, and the platform "
-             "leaves the game alone");
+        open_log();
+        plog(session_line());
+        plog("Azimuth was started for " + other + ", not a game the platform serves: no mods are loaded, and the "
+             "platform leaves the game alone");
         SetEvent(g_mods_ready);
         return 0;
     }
-    // With other games in the launcher, a mod's DLL isn't even loaded until the pick is FH2 (the title gate).
+    // With other games in the launcher, a mod's DLL isn't even loaded until the pick is FH2 or Fast & Furious (the
+    // title gate), which also says which game's mods load.
     if (!wait_for_launcher_pick(g_mods_ready)) {
+        open_log();
+        plog(session_line());
         plog(std::string("title gate: Azimuth started ") + launched_game_name() +
-             ", not Forza Horizon 2: no mods are loaded, and the platform leaves the game alone");
+             ", not a game the platform serves: no mods are loaded, and the platform leaves the game alone");
         SetEvent(g_mods_ready);
         return 0;
     }
+    // The game is known now: its folder, and its own mods folder.
+    {
+        const fs::path started = command_line_game_folder();   // azimuth.exe --game=DIR starts the game in DIR
+        g_game     = find_game_mount(g_azimuth, holds_game_exe(started) ? started : fs::path{}, game().title);
+        g_game_str = g_game.wstring();
+        g_api.game_dir = g_game_str.c_str();
+    }
+    open_log();
+    plog(session_line());
+    plog(std::string("game: ") + game().name + " (title " + narrow(game().title_dir) + "); its mods are in " +
+         narrow(game().mods));
+    plog(g_game.empty() ? "couldn't find the game's Mount folder; game text, file and database changes are off"
+                        : "game folder " + narrow(g_game.wstring()));
+    if (game_is_ff() && fs::is_regular_file(g_azimuth / "winmm.dll", ec))
+        plog("Extra Options (winmm.dll) is for Forza Horizon 2 only and doesn't start in Fast & Furious, so the platform "
+             "goes as without it: it mounts mediaoverride itself");
     start_media_overrides();
     l10n_start();
     // What the player has already been shown (tips, the settings' first-run cues), read before any mod starts.
     // Whether it and platform-mods.txt were there before anything this launch writes either: an older platform ran
     // here when only platform-mods.txt was (mod_entries).
     {
-        const fs::path seen = g_azimuth / "fh2-mods" / "platform-seen.txt";
+        const fs::path seen = mods_dir() / "platform-seen.txt";
         g_seen_existed      = fs::is_regular_file(seen, ec);
         mods_list_existed();
         seen_open(seen, plog);
@@ -1395,7 +1497,7 @@ DWORD WINAPI load_mods(LPVOID) {
     std::vector<Loaded> loaded;
     std::vector<std::wstring> legacy; // mods from before the platform, loaded once the game is FH2
     std::vector<std::wstring> files;
-    for (const auto& e : fs::directory_iterator(g_azimuth / "fh2-mods", ec))
+    for (const auto& e : fs::directory_iterator(mods_dir(), ec))
         if (e.is_regular_file(ec) && lower(narrow(e.path().extension().wstring())) == ".dll")
             files.push_back(e.path().filename().wstring());
     std::sort(files.begin(), files.end());
@@ -1463,7 +1565,104 @@ DWORD WINAPI load_mods(LPVOID) {
     publish_platform_interface("FH2Platform.PadLayer", FH2_PAD_INTERFACE_VERSION, pad_interface(), pad_layer_owner());   // 2: world-only layers (2.9.1)
     // Online play, for FH2MP (2.9.0), there from every mod's fh2mod_init on.
     publish_platform_interface(FH2_ONLINE_INTERFACE, 1, &g_online_iface, &g_online_owner);
+    // One mod's fh2mod_init, with what the platform notes about it (start_mod).
+    const auto start_mod = [&](const Loaded& l) {
+        if (GetProcAddress(l.mod, "fh2mod_early")) plog(narrow(l.file) + " starts first (FH2MOD_START_FIRST)");
+        auto init = reinterpret_cast<FH2ModInitFn>(GetProcAddress(l.mod, "fh2mod_init"));
+        if (!init) {
+            plog(narrow(l.file) + " has no fh2mod_init (a mod from before the platform); it runs on its own");
+            return;
+        }
+        if (g_online && !loads_online(l.file, online_choices())) {
+            // FH2MP went online after this DLL was loaded (go_online): it isn't started, as it
+            // wouldn't have been loaded had the loader known
+            plog(narrow(l.file) + " is set to stay off when playing online; not started (FH2MP went online after it was loaded)");
+            std::scoped_lock lk{g_mu};
+            for (auto& f : g_found)
+                if (lower_w(f.file) == lower_w(l.file)) f.online_off = true;
+            return;
+        }
+        {
+            std::scoped_lock lk{g_mu};
+            g_current_dll = l.file;
+        }
+        DWORD code   = 0;
+        const int rc = call_init(init, &g_api, &code);
+        {
+            // FH2MP has read its session now. The launcher may have written it after the loader
+            // looked: if it's there, FH2MP is online.
+            std::string why;
+            bool late = false;
+            {
+                std::scoped_lock lk{g_mu};
+                late = !g_online && !g_fh2mp_dll.empty() && lower_w(g_fh2mp_dll) == lower_w(l.file) && fh2mp_session(&why);
+            }
+            if (late) go_online("FH2MP's session showed up while the mods were starting (" + why + ")");
+        }
+        {
+            // register_mod turned it away (offline-only, and the game is online): that's not a problem
+            std::scoped_lock lk{g_mu};
+            bool held = false;
+            for (const auto& f : g_found)
+                if (lower_w(f.file) == lower_w(l.file)) held = f.online_off;
+            if (held && !code) {
+                g_current_dll.clear();
+                return;
+            }
+        }
+        std::string problem;
+        if (code) {
+            char b[16];
+            std::snprintf(b, sizeof b, "%08lX", code);
+            plog(narrow(l.file) + ": fh2mod_init crashed (exception 0x" + b + ")");
+            problem = later("It crashed while starting (exception 0x{0}).", {b});
+        } else if (rc) {
+            plog(narrow(l.file) + ": fh2mod_init returned " + std::to_string(rc));
+            problem = later("It reported a problem while starting (it returned {0}).", {std::to_string(rc)});
+        }
+        std::scoped_lock lk{g_mu};
+        g_current_dll.clear();
+        if (!problem.empty())
+            for (auto& f : g_found)
+                if (lower_w(f.file) == lower_w(l.file)) f.problem = problem;
+    };
+    // FH2MOD_START_FIRST (fh2mod.h): those DLLs are loaded and started before any other is even loaded, so a slow load
+    // of another (from a network drive, or under an antivirus scan) can't let the game's code be ready first. Which
+    // they are is read from each file's exports; the MODS tab keeps the folder's order (put back below).
+    const std::vector<std::wstring> listed = files;
+    const std::size_t early = static_cast<std::size_t>(
+        std::stable_partition(files.begin(), files.end(),
+                              [&](const std::wstring& f) { return !off.count(lower_w(f)) && exports_init(mods_dir() / f, "fh2mod_early") == 1; }) -
+        files.begin());
+    const std::size_t found_from = [] {
+        std::scoped_lock lk{g_mu};
+        return g_found.size();
+    }();
+    {
+        // The platform itself, so a crash in it is named too.
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&load_mods), &self);
+        if (self) {
+            const auto* base = reinterpret_cast<const char*>(self);
+            const auto* nt   = reinterpret_cast<const IMAGE_NT_HEADERS64*>(
+                base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+            dlls.push_back({g_self_name + L" (FH2 Mod Platform)", base, nt->OptionalHeader.SizeOfImage});
+        }
+    }
+    std::size_t started = 0, index = 0, crash_count = 0;
+    bool early_started = false, crash_installed = false;
+    const auto start_early = [&] {
+        early_started = true;
+        // the crash handler first, with the DLLs loaded so far, so a crash on a thread a start-first mod starts in its
+        // fh2mod_init is reported (and named) while the others load
+        install_crash_handler(dlls);
+        crash_installed = true;
+        crash_count     = dlls.size();
+        for (; started < loaded.size(); ++started) start_mod(loaded[started]);
+    };
     for (const auto& f : files) {
+        if (early && index++ == early) start_early();   // the start-first DLLs are loaded: start them now
         {
             std::scoped_lock lk{g_mu};
             g_found.push_back({f, false, off.count(lower_w(f)) != 0, false});
@@ -1474,7 +1673,7 @@ DWORD WINAPI load_mods(LPVOID) {
         }
         if (stays_off_online(f)) continue;
         // ALTERED_SEARCH_PATH: a mod's own dependencies resolve from fh2-mods first.
-        const auto path = (g_azimuth / "fh2-mods" / f).wstring();
+        const auto path = (mods_dir() / f).wstring();
         // A mod from before the platform changes the game by itself, so it waits until the game
         // Azimuth starts is known to be FH2 (Azimuth 1.0.1 runs other Forza games too).
         if (exports_init(path) == 0) {
@@ -1505,20 +1704,19 @@ DWORD WINAPI load_mods(LPVOID) {
             g_found.back().problem = later("Windows couldn't load it (error {0}).", {std::to_string(err)});
         }
     }
-    if (files.empty()) plog("no mods in fh2-mods");
-    {
-        // The platform itself, so a crash in it is named too.
-        HMODULE self = nullptr;
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(&load_mods), &self);
-        if (self) {
-            const auto* base = reinterpret_cast<const char*>(self);
-            const auto* nt   = reinterpret_cast<const IMAGE_NT_HEADERS64*>(
-                base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-            dlls.push_back({g_self_name + L" (FH2 Mod Platform)", base, nt->OptionalHeader.SizeOfImage});
-        }
+    if (early && !early_started) start_early();   // every DLL there starts first
+    if (early) {
+        std::scoped_lock lk{g_mu};
+        const auto at = [&](const Found& e) { return std::find(listed.begin(), listed.end(), e.file) - listed.begin(); };
+        std::stable_sort(g_found.begin() + static_cast<std::ptrdiff_t>(found_from), g_found.end(),
+                         [&](const Found& a, const Found& b) { return at(a) < at(b); });
     }
-    install_crash_handler(dlls);
+    if (files.empty()) plog("no mods in fh2-mods");
+    // The crash handler: installed here with every DLL, or before the start-first mods started (start_early), and
+    // then the DLLs loaded since are added.
+    if (crash_installed)
+        for (std::size_t i = crash_count; i < dlls.size(); ++i) add_crash_dll(dlls[i]);
+    else install_crash_handler(dlls);
     watch_launched_game(
         [legacy] {
             const auto choices = online_choices();
@@ -1531,7 +1729,7 @@ DWORD WINAPI load_mods(LPVOID) {
                         if (e.file == f) e.online_off = true;
                     continue;
                 }
-                const auto path = (g_azimuth / "fh2-mods" / f).wstring();
+                const auto path = (mods_dir() / f).wstring();
                 if (HMODULE h = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)) {
                     const auto* base = reinterpret_cast<const char*>(h);
                     const auto* nt   = reinterpret_cast<const IMAGE_NT_HEADERS64*>(
@@ -1561,65 +1759,8 @@ DWORD WINAPI load_mods(LPVOID) {
         }
     }).detach();
 
-    for (const auto& l : loaded) {
-        auto init = reinterpret_cast<FH2ModInitFn>(GetProcAddress(l.mod, "fh2mod_init"));
-        if (!init) {
-            plog(narrow(l.file) + " has no fh2mod_init (a mod from before the platform); it runs on its own");
-            continue;
-        }
-        if (g_online && !loads_online(l.file, online_choices())) {
-            // FH2MP went online after this DLL was loaded (go_online): it isn't started, as it
-            // wouldn't have been loaded had the loader known
-            plog(narrow(l.file) + " is set to stay off when playing online; not started (FH2MP went online after it was loaded)");
-            std::scoped_lock lk{g_mu};
-            for (auto& f : g_found)
-                if (lower_w(f.file) == lower_w(l.file)) f.online_off = true;
-            continue;
-        }
-        {
-            std::scoped_lock lk{g_mu};
-            g_current_dll = l.file;
-        }
-        DWORD code   = 0;
-        const int rc = call_init(init, &g_api, &code);
-        {
-            // FH2MP has read its session now. The launcher may have written it after the loader
-            // looked: if it's there, FH2MP is online.
-            std::string why;
-            bool late = false;
-            {
-                std::scoped_lock lk{g_mu};
-                late = !g_online && !g_fh2mp_dll.empty() && lower_w(g_fh2mp_dll) == lower_w(l.file) && fh2mp_session(&why);
-            }
-            if (late) go_online("FH2MP's session showed up while the mods were starting (" + why + ")");
-        }
-        {
-            // register_mod turned it away (offline-only, and the game is online): that's not a problem
-            std::scoped_lock lk{g_mu};
-            bool held = false;
-            for (const auto& f : g_found)
-                if (lower_w(f.file) == lower_w(l.file)) held = f.online_off;
-            if (held && !code) {
-                g_current_dll.clear();
-                continue;
-            }
-        }
-        std::string problem;
-        if (code) {
-            char b[16];
-            std::snprintf(b, sizeof b, "%08lX", code);
-            plog(narrow(l.file) + ": fh2mod_init crashed (exception 0x" + b + ")");
-            problem = later("It crashed while starting (exception 0x{0}).", {b});
-        } else if (rc) {
-            plog(narrow(l.file) + ": fh2mod_init returned " + std::to_string(rc));
-            problem = later("It reported a problem while starting (it returned {0}).", {std::to_string(rc)});
-        }
-        std::scoped_lock lk{g_mu};
-        g_current_dll.clear();
-        if (!problem.empty())
-            for (auto& f : g_found)
-                if (lower_w(f.file) == lower_w(l.file)) f.problem = problem;
-    }
+    // The rest of the mods' fh2mod_init, in load order (the start-first ones have run already, above).
+    for (std::size_t i = started; i < loaded.size(); ++i) start_mod(loaded[i]);
 
     hud_layer_prepare(&g_api);
     ui_player_start(&g_api);   // the player's choices for pop-ups and tips, Developer=1, and "fh2mod Platform ui"
@@ -1694,9 +1835,9 @@ void publish_platform_interface(const char* name, uint32_t version, const void* 
 // FH2ModInfo.offline_only, which platform-mods.txt remembers for the mods that aren't loaded.
 
 namespace {
-fs::path disabled_path() { return g_azimuth / "fh2-mods" / "platform-disabled.txt"; }
-fs::path known_path() { return g_azimuth / "fh2-mods" / "platform-mods.txt"; }
-fs::path online_path() { return g_azimuth / "fh2-mods" / "platform-online.txt"; }
+fs::path disabled_path() { return mods_dir() / "platform-disabled.txt"; }
+fs::path known_path() { return mods_dir() / "platform-mods.txt"; }
+fs::path online_path() { return mods_dir() / "platform-online.txt"; }
 
 std::vector<std::wstring> read_lines(const fs::path& p) {
     std::vector<std::wstring> out;
@@ -1769,9 +1910,9 @@ bool first_write_begun() { return g_first_write; }
 
 bool fh2mp_installed() {
     std::error_code ec;
-    if (fs::is_regular_file(g_azimuth / "fh2-mods" / "FH2MP.dll", ec)) return true;
+    if (fs::is_regular_file(mods_dir() / "FH2MP.dll", ec)) return true;
     for (const auto& dll : remembered_fh2mp())
-        if (fs::is_regular_file(g_azimuth / "fh2-mods" / dll, ec)) return true;
+        if (fs::is_regular_file(mods_dir() / dll, ec)) return true;
     std::scoped_lock lk{g_mu};
     return !g_fh2mp_dll.empty();
 }
@@ -2109,11 +2250,8 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
                 // Another copy of the platform may be loaded too (Azimuth 1.0.1 imports both names).
                 if (!this_copy_runs()) return 0;
                 g_this_copy_runs = true;
-                // azimuth.exe --game=DIR starts the game in DIR, when that's FH2.
-                const fs::path started = command_line_game_folder();
-                g_game         = find_game_mount(g_azimuth, holds_fh2_exe(started) ? started : fs::path{});
+                // The game's folder is found once the game is known (load_mods).
                 g_azimuth_str  = g_azimuth.wstring();
-                g_game_str     = g_game.wstring();
                 g_api.size     = sizeof(FH2ModApi);
                 g_api.api_version      = FH2MOD_API_VERSION;
                 g_api.platform_version = FH2MOD_PLATFORM_VERSION;
@@ -2172,6 +2310,11 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
                 g_api.format_date       = l10n_format_date;
                 fill_ui_api(g_api);
                 fill_car_info_api(g_api);
+                // API 14: which game, and FH2's offsets in it (game.hpp)
+                g_api.game        = api_game;
+                g_api.game_offset = api_game_offset;
+                g_api.read_game_file = api_read_game_file;
+                g_api.at_code_ready  = api_at_code_ready;
                 return load_mods(nullptr);
             },
             nullptr, 0, nullptr))

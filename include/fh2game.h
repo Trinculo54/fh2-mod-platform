@@ -24,6 +24,10 @@
  * names, from its RTTI and strings, where there are some.
  *
  * The platform's own sites are at the end. Don't hook those.
+ *
+ * Forza Horizon 2 Presents Fast & Furious (the 27 Jul 2015 exe, mods in fh2ff-mods) has most of these at other
+ * offsets: api->game_offset(FH2_GAME_...) gives its own (API 14, platform 2.10.0), or 0. The _BYTES below are FH2's:
+ * there, the addresses the instructions reach differ, so read what to expect from its exe.
  */
 #ifndef FH2GAME_H
 #define FH2GAME_H

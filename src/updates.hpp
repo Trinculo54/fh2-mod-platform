@@ -49,6 +49,8 @@ std::wstring title_with_notices(
     const std::function<std::vector<std::string>(const std::wstring& name, const std::vector<std::string>& lines)>& lines_for = {},
     const std::vector<std::string>& last = {});
 bool any_notices(const std::filesystem::path& azimuth);
+// The mods folder the notices are in, under the Azimuth folder: fh2-mods, or the running game's (platform 2.10.0).
+void set_mods_folder(const std::wstring& folder);
 
 constexpr uint16_t kToStartKey = 0x18F0; // IDS_To_Start in Main.str
 

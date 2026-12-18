@@ -33,6 +33,7 @@ void log_line(const std::string& who, const std::string& text) {
     std::printf("log: %s\n", g_log.back().c_str());
 }
 fs::path azimuth_dir() { return g_dir; }
+fs::path mods_dir() { return g_dir / L"fh2-mods"; }   // game.cpp's, for FH2
 Launched launched_game() { return Launched::not_yet; }
 void settings_game_language() {}   // (the HUD page: none here)
 int game_language(char* code, size_t size) {

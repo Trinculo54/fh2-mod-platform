@@ -12,6 +12,7 @@
 // gives it another try (page_guard_retry).
 #include "page_guard.hpp"
 
+#include "game.hpp"
 #include "platform.hpp"
 #include "strings.hpp"
 #include "updates.hpp"
@@ -128,7 +129,7 @@ std::vector<GuardEntry> g_carried; // pages left opening last session with nothi
 std::vector<CrashReport> crash_reports() {
     std::vector<CrashReport> out;
     WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW((azimuth_dir() / L"fh2-mods" / L"crashes" / L"crash-*.txt").c_str(), &fd);
+    HANDLE h = FindFirstFileW((mods_dir() / L"crashes" / L"crash-*.txt").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return out;
     do {
         const std::uint64_t t = (static_cast<std::uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
@@ -150,12 +151,12 @@ std::uint64_t now_utc() {
     return (static_cast<std::uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
 }
 
-fs::path guard_path() { return azimuth_dir() / L"fh2-mods" / L"platform-pages.txt"; }
+fs::path guard_path() { return mods_dir() / L"platform-pages.txt"; }
 
 // A DLL's size and time in fh2-mods: "<bytes>-<FILETIME in hex>", or "" if it isn't there.
 std::string dll_stamp(const std::string& dll) {
     WIN32_FILE_ATTRIBUTE_DATA a{};
-    if (dll.empty() || !GetFileAttributesExW((azimuth_dir() / L"fh2-mods" / widen(dll)).c_str(), GetFileExInfoStandard, &a)) return "";
+    if (dll.empty() || !GetFileAttributesExW((mods_dir() / widen(dll)).c_str(), GetFileExInfoStandard, &a)) return "";
     char b[64];
     std::snprintf(b, sizeof b, "%llu-%08lX%08lX", (static_cast<unsigned long long>(a.nFileSizeHigh) << 32) | a.nFileSizeLow,
                   a.ftLastWriteTime.dwHighDateTime, a.ftLastWriteTime.dwLowDateTime);

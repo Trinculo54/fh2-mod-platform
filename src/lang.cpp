@@ -11,6 +11,7 @@
 // its language has (media\ui\Fonts.zip: Anthem for Latin text, with Verdana for Russian, and for Japanese, Korean
 // and Chinese a font with only the characters the game's own text uses): check new text against them, or it shows
 // as boxes. Names the player sees in English stay so: MODS, GET MODS, FH2 Mod Platform, Extra Options, FH2MP.
+#include "game.hpp"
 #include "lang.hpp"
 #include "platform.hpp"
 #include "text.hpp"
@@ -2858,6 +2859,58 @@ const Text kTexts[] = {
   "Pauza > SPOŁECZNOŚĆ > CENTRALA FORZA też ją otwiera.",
   "Пауза > СООБЩЕСТВО > ЦЕНТР FORZA тоже её открывает.",
   "Pauze > COMMUNITY > FORZA HUB opent het ook."}},
+{"Open it from Pause > HOME > FORZA HUB.",
+ {"Abra em Pausa > INÍCIO > FORZA HUB.",
+  "Öffne sie über Pause > START > FORZA-TREFFPUNKT.",
+  "Ouvrez-la depuis Pause > ACCUEIL > PLATEFORME FORZA.",
+  "Ábrela desde Pausa > INICIO > PUESTO DE FORZA.",
+  "Ábrela desde Pausa > INICIO > FORZA HUB.",
+  "Aprila da Pausa > HOME > FORZA HUB.",
+  "ポーズ > ホーム > FORZA ハブから開きます。",
+  "일시 정지 > 홈 > FORZA HUB에서 열 수 있습니다.",
+  "從暫停 > 首頁 > FORZA HUB 開啟。",
+  "Otwórz ją z Pauza > STRONA GŁÓWNA > CENTRALA FORZA.",
+  "Откройте её через Пауза > ДОМОЙ > ЦЕНТР FORZA.",
+  "Open het via Pauze > HOME > FORZA HUB."}},
+{"Pause > HOME > FORZA HUB opens it too.",
+ {"Pausa > INÍCIO > FORZA HUB também abre.",
+  "Pause > START > FORZA-TREFFPUNKT öffnet sie auch.",
+  "Pause > ACCUEIL > PLATEFORME FORZA l'ouvre aussi.",
+  "Pausa > INICIO > PUESTO DE FORZA también la abre.",
+  "Pausa > INICIO > FORZA HUB también la abre.",
+  "Anche Pausa > HOME > FORZA HUB la apre.",
+  "ポーズ > ホーム > FORZA ハブからも開けます。",
+  "일시 정지 > 홈 > FORZA HUB에서도 열 수 있습니다.",
+  "暫停 > 首頁 > FORZA HUB 也能開啟。",
+  "Pauza > STRONA GŁÓWNA > CENTRALA FORZA też ją otwiera.",
+  "Пауза > ДОМОЙ > ЦЕНТР FORZA тоже её открывает.",
+  "Pauze > HOME > FORZA HUB opent het ook."}},
+{"Car packs need Fast & Furious's 27 Jul 2015 exe, unchanged, and this one isn't.",
+ {"Os pacotes de carros precisam do exe do Fast & Furious de 27 de julho de 2015, sem alterações, e este não é.",
+  "Fahrzeugpakete brauchen die unveränderte EXE von Fast & Furious vom 27. Juli 2015, und diese ist es nicht.",
+  "Les packs de voitures nécessitent l'exe non modifié de Fast & Furious du 27 juillet 2015, et ce n'est pas celui-ci.",
+  "Los paquetes de coches necesitan el exe sin modificar de Fast & Furious del 27 de julio de 2015, y este no lo es.",
+  "Los paquetes de autos necesitan el exe sin modificar de Fast & Furious del 27 de julio de 2015, y este no lo es.",
+  "I pacchetti di auto richiedono l'exe non modificato di Fast & Furious del 27 luglio 2015, e questo non lo è.",
+  "カーパックには未改変のFast & Furious（2015年7月27日版）のexeが必要ですが、これは違います。",
+  "자동차 팩에는 수정되지 않은 Fast & Furious(2015년 7월 27일) exe가 필요하지만, 이 exe는 아닙니다.",
+  "車輛包需要未經修改的 Fast & Furious（2015 年 7 月 27 日）exe，但這個不是。",
+  "Pakiety samochodów wymagają niezmienionego pliku exe Fast & Furious z 27 lipca 2015, a ten nim nie jest.",
+  "Наборам машин нужен неизменённый exe Fast & Furious от 27 июля 2015 г., а этот — не он.",
+  "Autopakketten hebben de ongewijzigde exe van Fast & Furious van 27 juli 2015 nodig, en deze is dat niet."}},
+{"Open it from Pause > PROGRESS > ACHIEVEMENTS.",
+ {"Abra em Pausa > PROGRESSO > CONQUISTAS.",
+  "Öffne sie über Pause > FORTSCHRITT > ERFOLGE.",
+  "Ouvrez-la depuis Pause > PROGRESSION > SUCCÈS.",
+  "Ábrela desde Pausa > PROGRESO > LOGROS.",
+  "Ábrela desde Pausa > PROGRESO > LOGROS.",
+  "Aprila da Pausa > PROGRESSI > OBIETTIVI.",
+  "ポーズ > 進行状況 > 実績から開きます。",
+  "일시 정지 > PROGRESS > 도전 과제에서 열 수 있습니다.",
+  "從暫停 > 完成度 > 成就開啟。",
+  "Otwórz ją z Pauza > POSTĘP > OSIĄGNIĘCIA.",
+  "Откройте её через Пауза > ПРОГРЕСС > ДОСТИЖЕНИЯ.",
+  "Open het via Pauze > PROGRESS > ACHIEVEMENTS."}},
 {"Mod pop-ups",
  {"Pop-ups dos mods",
   "Mod-Pop-ups",
@@ -3638,7 +3691,8 @@ int game_language(char* code, size_t size) {
     }
     const uint8_t* manager = nullptr;
     uint8_t s[0x20];
-    if (!game || !safe_copy(&manager, game + RVA_STRING_TABLES, sizeof manager) || !manager ||
+    const uintptr_t tables = game_rva(RVA_STRING_TABLES);   // Fast & Furious's own, there
+    if (!game || !tables || !safe_copy(&manager, game + tables, sizeof manager) || !manager ||
         !safe_copy(s, manager + 0x30, sizeof s))
         return 0;
     uint64_t length = 0, capacity = 0;
@@ -3657,7 +3711,7 @@ std::string tr(const char* english) {
     if (!english) return "";
     const int l = language();
     const Text* t = l < 0 ? nullptr : find_text(english);
-    return t ? t->t[l] : english;
+    return game_text(t ? t->t[l] : english);   // fh2ff-mods in Fast & Furious
 }
 
 std::string tr_in(const char* english, std::string_view table_code) {
@@ -3665,9 +3719,9 @@ std::string tr_in(const char* english, std::string_view table_code) {
     for (int i = 0; i < kLangs; ++i)
         if (table_code.size() == std::strlen(kCodes[i]) && _strnicmp(table_code.data(), kCodes[i], table_code.size()) == 0) {
             const Text* t = find_text(english);
-            return t ? t->t[i] : english;
+            return game_text(t ? t->t[i] : english);
         }
-    return english;
+    return game_text(english);
 }
 
 std::string trf(const char* english, std::initializer_list<std::string> args) {

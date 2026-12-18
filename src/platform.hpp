@@ -2,6 +2,7 @@
 #pragma once
 
 #include "fh2mod.h"
+#include "game.hpp"
 
 #include <array>
 #include <atomic>
@@ -63,12 +64,16 @@ const void* pad_interface();
 FH2Mod* pad_layer_owner();
 void pad_layer_start(const FH2ModApi* api);
 
-// Base of the mapped game exe, or nullptr (always, once Azimuth has started another game).
+// Base of the mapped game exe (the running game's, game.hpp), or nullptr (always, once Azimuth has started another
+// game).
 void* find_game();
+// Base of that game's exe if it's mapped anywhere, not kept (the title gate's search before the game is known).
+void* find_game_image(const GameInfo& g);
 // One function of the platform's own to run as the game's code is found ready, before any mod's wait_for_code returns
 // (hooks.cpp): hooks it makes go in ahead of the mods'. Set it before the game is mapped.
 void set_early_hooks(void (*fn)(void* game));
-constexpr uint32_t kGameSizeOfImage = 0x03A18000u;
+// API 14's at_code_ready: a mod's fn, called on the code-ready thread after the platform's early hooks (0: too late).
+int api_at_code_ready(FH2Mod* m, void (*fn)(void* game, void* user), void* user);
 // Copies n bytes, false if any of them can't be read or written; dst may then hold part of the copy,
 // so don't use it. For memory that can change under the platform: the game's image while Azimuth
 // maps it, or a region freed after VirtualQuery.
@@ -84,9 +89,9 @@ const char* launched_game_name(); // the other game, for a log line or crash rep
 // When it's another game, launched_game() says so from then on.
 std::string other_game_on_command_line();
 std::filesystem::path command_line_game_folder(); // --game=DIR, else empty
-bool holds_fh2_exe(const std::filesystem::path& folder); // in its Mount folder, or itself
-// The other game's name when `p` is in a game exe mapped at 0x140000000 that isn't FH2's
-// 24 Nov 2015 one, else "". Nothing is hooked or patched there.
+bool holds_game_exe(const std::filesystem::path& folder); // the running game's exe, in its Mount folder or itself
+// The other game's name when `p` is in a game exe mapped at 0x140000000 that isn't the running
+// game's (FH2's 24 Nov 2015 one, or Fast & Furious's), else "". Nothing is hooked or patched there.
 std::string other_game_at(const void* p);
 // Watches for Azimuth mapping the game, says in platform.log which one it is, and then calls
 // `fh2` or `other` on its own thread.
@@ -95,6 +100,9 @@ void watch_launched_game(std::function<void()> fh2, std::function<void()> other)
 // any mod is loaded, and holds Azimuth at FH2's start until `mods_ready` (an event) is set. False when the pick is
 // another game: load nothing. True straight away where the gate doesn't apply (titles.cpp says when).
 bool wait_for_launcher_pick(void* mods_ready);
+// While the title gate waits: platform.log is fh2-mods\platform.log until the pick, as before games had their own
+// mods folders, so this session's log is there even if the launcher is closed without a pick (platform.cpp).
+void open_early_log();
 
 std::filesystem::path azimuth_dir();
 std::filesystem::path game_mount(); // empty if not found
@@ -112,6 +120,8 @@ void remove_leftover_file(const char* media_path);
 // media_overrides.cpp: mounts mediaoverride and mediapc itself when Extra Options isn't loaded, and with Extra
 // Options, the car packs behind its file lookup (eo_packs).
 void start_media_overrides();
+// Fast & Furious's exe on disk has the tracks path media_overrides.cpp fixes in memory, so its T:\ layer can be used.
+bool ff_track_path_known();
 
 // car_packs.cpp: this Azimuth folder's own media layer, and car packs.
 struct CarPack {
@@ -159,7 +169,10 @@ void write_engine_synths();
 // folder found, no Extra Options, and temp_drive()\Turn10Temp.scratch there (the game makes it on its T:\ drive).
 bool instance_layer();
 // Why instance_layer() is false, decided with it: the first of those it didn't find (none when it's true).
-enum class NoLayer { none, no_game, extra_options, no_titles, no_scratch };
+// fast_furious: Fast & Furious enumerates a path Azimuth refuses on T:\ ("tracks\ + trackName + \TriggerZones\..."); the
+// platform fixes it in memory (media_overrides.cpp), and only where its exe isn't as expected do its files go to its own
+// game folder's mediaoverride (platform 2.10.0).
+enum class NoLayer { none, no_game, extra_options, no_titles, no_scratch, fast_furious };
 NoLayer instance_layer_missing();
 // Car packs with Extra Options loaded (platform 2.9.0): the platform reads fh2-cars itself and chains its file lookup
 // behind Extra Options' (media_overrides.cpp). Decided once, as the platform starts, and logged with its reason: Extra
@@ -327,8 +340,17 @@ bool extra_options_log_is_new();
 inline constexpr unsigned long long kExtraOptionsTimeoutMs = 20000;
 void fill_hook_api(FH2ModApi& api);
 bool hook_at(const void* p, char* out, std::size_t n); // p is in a hook's trampoline or stub
-// Whether the exe on disk holds `expect` at game address p, n <= 256 bytes (the HUD layer's code checks).
+// A function hook made through the platform (a mod's hook_function, or the platform's own) starts at p: its first bytes
+// in memory are the hook's jump, and the platform's own hook there chains with it.
+bool function_hooked_at(const void* p);
+// api->game or game_offset was called from `caller` (a return address): that DLL knows which game runs, so in
+// Fast & Furious its hooks and patches in the game are let through (hooks.cpp's made_for_fh2).
+void note_asked_game(const void* caller);
+// Whether the exe on disk holds `expect` at game address p, n <= 256 bytes (the HUD layer's code checks): FH2's code
+// as `expect` gives it, or in Fast & Furious the same instructions reaching their own addresses (game_code_like).
 bool disk_bytes_equal(const void* p, const void* expect, std::size_t n);
+// The same for data, byte for byte in either game: a string, a vtable slot (with game_pointer's value in F&F).
+bool disk_data_equal(const void* p, const void* expect, std::size_t n);
 bool disk_image_readable();   // the exe on disk could be opened for disk_bytes_equal
 int hook_count();
 const char* hook_line(int i, bool* enabled);

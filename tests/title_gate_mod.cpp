@@ -1,6 +1,7 @@
 // The title gate test's mod (tests/title_gate_test.cpp): leaves a file when its DLL is loaded and another when its
 // fh2mod_init is done, which takes 300 ms so the test can tell a game that was held from one that wasn't
 // (GATEMOD_INIT_MS another time: the hook test's eo-packs-slow phase makes the platform's first write late with it).
+// Loaded from fh2ff-mods (Fast & Furious's mods), its files are named ff-gate-*.txt instead.
 #include "fh2mod.h"
 
 //
@@ -12,6 +13,7 @@
 #include <winternl.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <string_view>
 
 static DWORD g_loader = 0;
@@ -24,17 +26,27 @@ static NTSTATUS NTAPI d_open(HANDLE* h, ACCESS_MASK access, OBJECT_ATTRIBUTES* o
         Sleep(3000);
     return o_open(h, access, oa, io, share, options);
 }
+static const char* g_prefix = "";
 
 static void marker(const char* name) {
-    HANDLE f = CreateFileA(name, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+    char file[64];
+    lstrcpyA(file, g_prefix);
+    lstrcatA(file, name);
+    HANDLE f = CreateFileA(file, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD n = 0;
     WriteFile(f, "ran", 3, &n, nullptr);
     CloseHandle(f);
 }
 
-BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
-    if (reason == DLL_PROCESS_ATTACH) marker("gate-dllmain.txt");
+BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        char path[MAX_PATH] = "";
+        GetModuleFileNameA(self, path, MAX_PATH);
+        CharLowerA(path);
+        if (strstr(path, "\\fh2ff-mods\\")) g_prefix = "ff-";
+        marker("gate-dllmain.txt");
+    }
     return TRUE;
 }
 

@@ -100,18 +100,21 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr uint32_t kTimestamp       = 0x565501EDu;
 constexpr uintptr_t kPreferredBase  = 0x140000000ull;
-constexpr uint32_t RVA_RESOLVE_SLOT = 0x2E6EF28;
-constexpr uint32_t RVA_RESOLVE      = 0x11F49B0;
-constexpr uint32_t RVA_ALLOCATE     = 0x03229C0;
-constexpr uint32_t RVA_CONSTRUCT    = 0x11E05A0;
-constexpr uint32_t RVA_FOLDER_VT    = 0x2EAB910; // RTTI locator; the methods follow
-constexpr uint32_t RVA_DISK_PATH_SLOT = 0x2E6EEC8;
-constexpr uint32_t RVA_DISK_PATH      = 0x11F1460;
-constexpr uint32_t RVA_MOUNT_PUSH     = 0x11F83A2;
-constexpr uint32_t RVA_PRIORITY_LESS  = 0x11FB550;
-// What the two of those the platform only reads about have, in the exe on disk too.
+// FH2's offsets (game.hpp), each the running game's own where it's used: Fast & Furious has them elsewhere.
+#define RVA_RESOLVE_SLOT   static_cast<uint32_t>(game_rva(0x2E6EF28))
+#define RVA_RESOLVE        static_cast<uint32_t>(game_rva(0x11F49B0))
+#define RVA_ALLOCATE       static_cast<uint32_t>(game_rva(0x03229C0))
+#define RVA_CONSTRUCT      static_cast<uint32_t>(game_rva(0x11E05A0))
+#define RVA_FOLDER_VT      static_cast<uint32_t>(game_rva(0x2EAB910)) // RTTI locator; the methods follow
+#define RVA_DISK_PATH_SLOT static_cast<uint32_t>(game_rva(0x2E6EEC8))
+#define RVA_DISK_PATH      static_cast<uint32_t>(game_rva(0x11F1460))
+#define RVA_MOUNT_PUSH     static_cast<uint32_t>(game_rva(0x11F83A2))
+#define RVA_PRIORITY_LESS  static_cast<uint32_t>(game_rva(0x11FB550))
+// Every one of them is known in the running game: without one, nothing here touches the game.
+bool sites_known() {
+    return game_rvas({0x2E6EF28, 0x11F49B0, 0x03229C0, 0x11E05A0, 0x2EAB910, 0x2E6EEC8, 0x11F1460, 0x11F83A2, 0x11FB550});
+}
 constexpr unsigned char kMountPush[]    = {0x48, 0x8D, 0x55, 0xC0, 0x48, 0x8D, 0x4F, 0x30, 0xE8, 0x81, 0xA9, 0x01, 0x00};
 constexpr unsigned char kPriorityLess[] = {0x8B, 0x12, 0x39, 0x11, 0x0F, 0x97, 0xC0, 0xC3};
 
@@ -271,7 +274,7 @@ bool open_disk(Disk& d) {
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(d.head.data());
     if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 64 || dos->e_lfanew > 0x800) return false;
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(d.head.data() + dos->e_lfanew);
-    if (nt->FileHeader.TimeDateStamp != kTimestamp || nt->OptionalHeader.SizeOfImage != kGameSizeOfImage) return false;
+    if (nt->FileHeader.TimeDateStamp != game().stamp || nt->OptionalHeader.SizeOfImage != game().size) return false;
     const auto* sec = IMAGE_FIRST_SECTION(nt);
     d.sections.assign(sec, sec + nt->FileHeader.NumberOfSections);
     return true;
@@ -290,6 +293,16 @@ bool disk_bytes(const Disk& d, uint32_t rva, void* out, DWORD n) {
     return false;
 }
 
+// Fast & Furious (2.10.0) has a path it builds wrong as a constant: "game:\media\tracks\ + trackName +
+// \TriggerZones\tz_world_constraints\", which it enumerates in every folder volume. In its own it finds nothing; in a
+// folder on Azimuth's T:\ drive (this Azimuth folder's layer) Azimuth stops the game for it ("invalid runtime path
+// component"). The same length with "_x_trackName_x_" in it is a folder that isn't there either, and one Azimuth takes,
+// so it's written over the constant before the game reads it (kFF: its offset in Fast & Furious's exe).
+constexpr uint32_t kFFTrackPath = 0x1E9F370;
+constexpr char kFFTrackPathBad[]  = "game:\\media\\tracks\\ + trackName + \\TriggerZones\\tz_world_constraints\\";
+constexpr char kFFTrackPathGood[] = "game:\\media\\tracks\\_x_trackName_x_\\TriggerZones\\tz_world_constraints\\";
+static_assert(sizeof kFFTrackPathBad == sizeof kFFTrackPathGood, "the same length, in place");
+
 bool same_as_disk(const Disk& d, uint32_t rva, DWORD n) {
     unsigned char disk[32], mem[32];
     if (n > sizeof disk || !disk_bytes(d, rva, disk, n)) return false;
@@ -304,7 +317,7 @@ bool same_pointers_as_disk(const Disk& d, uint32_t rva, int count) {
     if (count < 1 || count > 4 || !disk_bytes(d, rva, disk, count * 8) || !safe_copy(mem, g_base + rva, count * 8))
         return false;
     for (int i = 0; i < count; ++i)
-        if (!same_pointer(disk[i], mem[i], kPreferredBase, reinterpret_cast<uint64_t>(g_base), kGameSizeOfImage))
+        if (!same_pointer(disk[i], mem[i], kPreferredBase, reinterpret_cast<uint64_t>(g_base), game().size))
             return false;
     return true;
 }
@@ -316,8 +329,8 @@ bool header_is_game(const char* base) {
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(head);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 64 || dos->e_lfanew > 0x800) return false;
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(head + dos->e_lfanew);
-    return nt->Signature == IMAGE_NT_SIGNATURE && nt->FileHeader.TimeDateStamp == kTimestamp &&
-           nt->OptionalHeader.SizeOfImage == kGameSizeOfImage;
+    return nt->Signature == IMAGE_NT_SIGNATURE && nt->FileHeader.TimeDateStamp == game().stamp &&
+           nt->OptionalHeader.SizeOfImage == game().size;
 }
 
 bool committed(const void* p) {
@@ -349,6 +362,10 @@ void watch() {
         if (!base) Sleep(1);
     }
     const ULONGLONG mapped = GetTickCount64();
+    if (!sites_known()) {
+        plog(std::string("media overrides: ") + game().name + "'s file lookup isn't known to the platform; mediaoverride isn't mounted");
+        return;
+    }
     g_base = base;
     if (reinterpret_cast<uintptr_t>(base) != kPreferredBase) { // under Proton, for one
         char at[24];
@@ -391,6 +408,24 @@ void watch() {
         return;
     }
 
+    if (game_is_ff() && instance_layer()) {
+        char* at = base + kFFTrackPath;
+        DWORD prot = 0;
+        bool fixed = false;
+        if (std::memcmp(at, kFFTrackPathGood, sizeof kFFTrackPathGood) == 0) {
+            fixed = true;
+        } else if (std::memcmp(at, kFFTrackPathBad, sizeof kFFTrackPathBad) == 0 && VirtualProtect(at, sizeof kFFTrackPathGood, PAGE_READWRITE, &prot)) {
+            std::memcpy(at, kFFTrackPathGood, sizeof kFFTrackPathGood);
+            VirtualProtect(at, sizeof kFFTrackPathGood, prot, &prot);
+            fixed = true;
+        }
+        if (!fixed) {
+            plog("media overrides: Fast & Furious's tracks path (game+0x1E9F370) isn't as expected, so this Azimuth folder's layer isn't "
+                 "mounted (Azimuth would stop the game for it); the platform's files aren't read this session");
+            return;
+        }
+        plog("media overrides: Fast & Furious's tracks path made one Azimuth takes on T:\\ (\" + trackName + \" -> \"_x_trackName_x_\")");
+    }
     g_resolve = reinterpret_cast<Resolve>(original);
     // The folder volume's methods, copied before the swap: mount_all can run on a game thread right after it.
     std::memcpy(g_folder_vtable, base + RVA_FOLDER_VT, sizeof g_folder_vtable);
@@ -987,6 +1022,9 @@ void watch_eo() {
     }
     const ULONGLONG mapped = GetTickCount64();
     const auto since       = [&] { return std::to_string(GetTickCount64() - mapped); };
+    if (!sites_known())
+        return lost(std::string(game().name) + "'s file lookup isn't known to the platform; the game's file lookup is left alone",
+                    later("The game's file lookup couldn't be changed."));
     g_base                 = base;
     if (reinterpret_cast<uintptr_t>(base) != kPreferredBase)
         plog("car packs with Extra Options: the game is mapped at " + hex(reinterpret_cast<uintptr_t>(base)) +
@@ -1031,7 +1069,7 @@ void watch_eo() {
         std::string differs;
         for (const Site& s : sites) {
             unsigned char mem[sizeof s.disk];
-            if (!safe_copy(mem, base + s.rva, s.n) || std::memcmp(mem, s.disk, s.n) != 0 || (s.must && std::memcmp(s.disk, s.must, s.n) != 0)) {
+            if (!safe_copy(mem, base + s.rva, s.n) || std::memcmp(mem, s.disk, s.n) != 0 || (s.must && !game_code_like(s.disk, s.must, s.n))) {
                 differs = s.shown;
                 break;
             }
@@ -1039,8 +1077,8 @@ void watch_eo() {
         // (Absolute pointers: where the image isn't at its preferred base, each differs from the file's by how far it moved.)
         uint64_t vtable_mem[2] = {};
         if (differs.empty() && (!safe_copy(vtable_mem, base + RVA_FOLDER_VT + 8, sizeof vtable_mem) ||
-                                !same_pointer(vtable_disk[0], vtable_mem[0], kPreferredBase, reinterpret_cast<uint64_t>(base), kGameSizeOfImage) ||
-                                !same_pointer(vtable_disk[1], vtable_mem[1], kPreferredBase, reinterpret_cast<uint64_t>(base), kGameSizeOfImage)))
+                                !same_pointer(vtable_disk[0], vtable_mem[0], kPreferredBase, reinterpret_cast<uint64_t>(base), game().size) ||
+                                !same_pointer(vtable_disk[1], vtable_mem[1], kPreferredBase, reinterpret_cast<uint64_t>(base), game().size)))
             differs = "game+0x2EAB918 (the folder volume's vtable: " + hex(vtable_mem[0]) + " and " + hex(vtable_mem[1]) + " in memory, " +
                       hex(vtable_disk[0]) + " and " + hex(vtable_disk[1]) + " in the exe)";
         if (!differs.empty()) {
@@ -1233,6 +1271,14 @@ void wait_for_extra_options() {
 
 } // namespace
 
+bool ff_track_path_known() {
+    Disk d;
+    char got[sizeof kFFTrackPathBad] = {};
+    const bool ok = open_disk(d) && disk_bytes(d, kFFTrackPath, got, sizeof got) && std::memcmp(got, kFFTrackPathBad, sizeof got) == 0;
+    if (d.file != INVALID_HANDLE_VALUE) CloseHandle(d.file);
+    return ok;
+}
+
 void start_media_overrides() {
     // Where the platform's files go is decided here, once for the whole session (instance_layer), before anything
     // is written.
@@ -1291,6 +1337,14 @@ void start_media_overrides() {
         plog("media overrides: the game's Mount folder wasn't found, so the platform writes nothing for the game this session "
              "(to this Azimuth folder's own layer or anywhere else), and car packs aren't read");
         write_engine_synths();   // so an engine sound mod isn't told about cars from a session that read them
+    } else if (instance_layer_missing() == NoLayer::fast_furious) {
+        // The game builds one path wrong ("...\\tracks\\ + trackName + \\TriggerZones\\...") and enumerates it in every
+        // folder it reads; on T:\ Azimuth stops the game for it ("invalid runtime path component").
+        plog("media overrides: Fast & Furious enumerates a path Azimuth refuses on its T:\\ drive, and this exe's copy of it "
+             "isn't the 27 Jul 2015 exe's, which the platform knows how to fix, so for this whole session the platform's files "
+             "go to mediaoverride in its own game folder, mounted as up to 2.8.0, and car packs aren't read");
+        move_old_overrides();
+        car_packs_unavailable(later("Car packs need Fast & Furious's 27 Jul 2015 exe, unchanged, and this one isn't."));
     } else if (instance_layer_missing() == NoLayer::no_scratch) {
         plog("media overrides: this Azimuth folder has data\\titles\\1A96545B, but no tmp\\Turn10Temp.scratch in it (the game makes "
              "that folder on its T:\\ drive the first time it starts), so it can't be told that the game's T:\\ is there; for this "

@@ -24,6 +24,7 @@
 #include "hud_state.hpp"
 #include "hud_template.hpp"
 #include "lang.hpp"
+#include "game.hpp"
 #include "platform.hpp"
 #include "platform_version.h"
 #include "ui_player.hpp"
@@ -121,7 +122,8 @@ FH2Mod make_owner() {
 FH2Mod g_layer_mod = make_owner();   // owns the layer's hooks and its title notice; never registered
 const FH2ModApi* g_api = nullptr;
 std::atomic<uintptr_t> g_base{0};
-uintptr_t G(uintptr_t rva) { return g_base.load(std::memory_order_relaxed) + rva; }
+// FH2's offset `rva` in the running game (game.hpp): 0 when it has none.
+uintptr_t G(uintptr_t rva) { return game_at(g_base.load(std::memory_order_relaxed), rva); }
 void* GP(uintptr_t rva) { return reinterpret_cast<void*>(G(rva)); }
 
 LARGE_INTEGER qpf() {
@@ -170,7 +172,7 @@ uintptr_t rdp(uintptr_t a) {
 }
 uintptr_t vtable_of(const void* obj) { return obj ? rdp(reinterpret_cast<uintptr_t>(obj)) : 0; }
 
-fs::path fh2mods() { return azimuth_dir() / L"fh2-mods"; }
+fs::path fh2mods() { return mods_dir(); }
 bool file_exists(const fs::path& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
 // Guarded game calls: one SEH frame for all of them, each call a captureless lambda over a plain context.
@@ -204,8 +206,11 @@ struct Entry {
     uintptr_t rva;
     const char* hex;    // B: the bytes; S: the text (its NUL is compared too)
     uint64_t value;     // Q: the qword; T: the full target address
+    const char* ff_hex = nullptr;   // B: what Fast & Furious has there instead, where its code differs (2.10.0)
 };
 Entry B(uintptr_t rva, const char* hex) { return {'B', rva, hex, 0}; }
+// FH2's bytes, and Fast & Furious's own where its code is another shape (compared byte for byte there).
+Entry BF(uintptr_t rva, const char* hex, const char* ff_hex) { return {'B', rva, hex, 0, ff_hex}; }
 Entry Q(uintptr_t rva, uint64_t v) { return {'Q', rva, nullptr, v}; }
 Entry T(uintptr_t rva, uint64_t target) { return {'T', rva, nullptr, target}; }
 Entry S(uintptr_t rva, const char* text) { return {'S', rva, text, 0}; }
@@ -227,22 +232,29 @@ bool entries_match(const std::vector<Entry>& es, uintptr_t* bad) {
     for (const Entry& e : es) {
         uint8_t want[256];
         std::size_t n = 0;
-        if (e.kind == 'B') {
+        // FH2's bytes and addresses, each the running game's own (game.hpp): code compared as code, data as it is
+        bool data = e.kind != 'B';
+        if (e.kind == 'B' && e.ff_hex && game_is_ff()) {
+            n    = parse_hex(e.ff_hex, want, sizeof want);
+            data = true;   // Fast & Furious's own bytes: as they are
+        } else if (e.kind == 'B') {
             n = parse_hex(e.hex, want, sizeof want);
         } else if (e.kind == 'S') {
             n = std::min(std::strlen(e.hex) + 1, sizeof want);
             std::memcpy(want, e.hex, n);
         } else if (e.kind == 'Q') {
-            std::memcpy(want, &e.value, 8);
-            n = 8;
+            const uint64_t v = game_pointer(e.value);
+            std::memcpy(want, &v, 8);
+            n = v ? 8 : 0;
         } else {
-            const int64_t rel = static_cast<int64_t>(e.value) - static_cast<int64_t>(kImageBase + e.rva + 5);
+            const uint64_t target = game_pointer(e.value), site = game_rva(e.rva);
+            const int64_t rel = static_cast<int64_t>(target) - static_cast<int64_t>(kImageBase + site + 5);
             const auto r32    = static_cast<int32_t>(rel);
             want[0]           = 0xE8;
             std::memcpy(want + 1, &r32, 4);
-            n = 5;
+            n = target && site ? 5 : 0;
         }
-        if (!n || !disk_bytes_equal(GP(e.rva), want, n)) {
+        if (!n || !(data ? disk_data_equal(GP(e.rva), want, n) : disk_bytes_equal(GP(e.rva), want, n))) {
             *bad = e.rva;
             return false;
         }
@@ -257,7 +269,10 @@ bool check_group(const char* group, const char* what_goes, const std::vector<Ent
         hlog("code: %s: as expected", group);
         return true;
     }
-    hlog("code: %s: game+0x%llX doesn't match the exe on disk; %s", group, ull(bad), what_goes);
+    if (!G(bad))
+        hlog("code: %s: FH2's game+0x%llX has no counterpart in %s; %s", group, ull(bad), game().name, what_goes);
+    else
+        hlog("code: %s: game+0x%llX doesn't match the exe on disk; %s", group, ull(G(bad) - g_base.load()), what_goes);
     return false;
 }
 
@@ -1314,7 +1329,8 @@ void start_thread() {
                                          B(RVA_SUSPEND_AR, "40 57 48 83 EC 50 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 60 48 89 74 24"),
                                          B(0x78B161, "C6 81 A8 00 00 00 01"),   // HUDModule's suspend sets the flag
                                          B(0x78B211, "C6 81 A8 00 00 00 01"),   // HUDModuleAR's
-                                         B(RVA_RESUME, "40 53 48 83 EC 30 48 8D 54 24 20 48 83 C1 50 E8 5C 59 C6 FF 48 8B 08 C6"),
+                                         BF(RVA_RESUME, "40 53 48 83 EC 30 48 8D 54 24 20 48 83 C1 50 E8 5C 59 C6 FF 48 8B 08 C6",
+                                            "40 57 48 83 EC 40 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 50 48 83 C1 50 48 8D 54 24 28 E8"),
                                          B(0x785CE7, "C6 81 A8 00 00 00 00"),   // the resume clears the flag before its shared_ptr goes
                                      });
     std::vector<Entry> snd = {

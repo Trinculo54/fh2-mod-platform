@@ -40,9 +40,9 @@ const char* db_source_text(DbSource s) {
 
 // ---- the game's powertrain lookup -------------------------------------------------------------------------------
 
-Powertrain powertrain_lookup(GuardReadFn read, uintptr_t game_base, uint32_t id) {
+Powertrain powertrain_lookup(GuardReadFn read, uintptr_t cache_slot, uint32_t id) {
     uintptr_t cache = 0, table = 0, begin = 0, end = 0, record = 0;
-    if (!read(game_base + kRvaCarDbCache, &cache, sizeof cache) || !cache) return Powertrain::unreadable;
+    if (!cache_slot || !read(cache_slot, &cache, sizeof cache) || !cache) return Powertrain::unreadable;
     if (!read(cache + kCacheToPowertrains, &table, sizeof table) || !table) return Powertrain::unreadable;
     if (!read(table + kTableBegin, &begin, sizeof begin) || !read(table + kTableEnd, &end, sizeof end) || end < begin ||
         (end - begin) % 8)

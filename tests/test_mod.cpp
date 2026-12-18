@@ -1,18 +1,21 @@
 // A mod for the platform test: notices, conflicting edits, a late edit,
 // file overrides, database changes, an interface for AaaMod, pages (API 8),
-// title-screen entries (API 9), translations and the UI templates (API 10).
+// title-screen entries (API 9), translations and the UI templates (API 10), and API 14: which game runs, its
+// offsets, its own files and a call the moment its code is ready.
 #include "fh2mod.h"
 #include "fh2mod_l10n.h"
 #include "fh2mod_ui.h"
 #include <windows.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdio>
 #include <string>
 
 static const FH2ModApi* g_api;
 static FH2Mod* g_mod;
+static volatile LONG g_code_ready_ran = 0;   // set by the at_code_ready call (API 14)
 
 // tests/l10n/pl.po and pt_BR.po, built in by tools/l10n/po2inc.py (tests/run_platform_test.sh checks it's up to date)
 #include "l10n/test_mod_l10n.inc"
@@ -405,6 +408,37 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
     // A copy of the saves, if the test made a saves folder (the full phase does).
     if (api->request_save_snapshot(g_mod, "the platform test", 2)) api->log(g_mod, "save snapshot asked for");
 
+    // API 14 (platform 2.10.0). The platform test runs FH2: game() says so, and FH2's offsets are themselves. The game's
+    // own files: the runner puts a copy of EN.zip in media as TestRead.zip (read_game_file takes zips in media only).
+    {
+        char head[2]       = {};
+        const size_t whole = api->read_game_file(g_mod, "TestRead.zip", "Main.str", head, sizeof head);
+        const size_t asked = api->read_game_file(g_mod, "TestRead.zip", "Main.str", nullptr, 0);
+        const bool none    = api->read_game_file(g_mod, "TestRead.zip", "NoSuch.str", nullptr, 0) == 0;
+        const bool refused = api->read_game_file(g_mod, "Stripped\\StringTables\\EN.zip", "Main.str", nullptr, 0) == 0;
+        char line[200];
+        std::snprintf(line, sizeof line, "api 14: game %u, game_offset 0x%llX, read_game_file %s", api->game(),
+                      static_cast<unsigned long long>(api->game_offset(0x199FBE0)),
+                      whole > sizeof head && asked == whole && none && refused ? "ok" : "wrong");
+        api->log(g_mod, line);
+        // The moment the game's code is ready, before any wait_for_code returns (the thread below checks that).
+        const int taken = api->at_code_ready(g_mod, [](void* game, void*) {
+            if (game) InterlockedExchange(&g_code_ready_ran, 1);
+        }, nullptr);
+        api->log(g_mod, ("at_code_ready " + std::to_string(taken)).c_str());
+        CreateThread(nullptr, 0, [](LPVOID) -> DWORD {
+            if (!g_api->wait_for_code(60000)) return 0;   // no game: nothing to say
+            g_api->log(g_mod, g_code_ready_ran ? "wait_for_code returned after the at_code_ready call ran"
+                                               : "wait_for_code returned before the at_code_ready call ran");
+            const int late = g_api->at_code_ready(g_mod, [](void*, void*) {}, nullptr);
+            g_api->log(g_mod, ("at_code_ready once the code is ready: " + std::to_string(late)).c_str());
+            // a sound once the game is surely there (the 300 ms thread's may come before it): the platform checks the
+            // game's sound code then. Last, so the test waits for this thread's lines by this one.
+            g_api->log(g_mod, ("sound once the code is ready: " + std::to_string(g_api->play_ui_sound(g_mod, FH2_SOUND_BACK))).c_str());
+            return 0;
+        }, nullptr, 0, nullptr);
+    }
+
     CreateThread(nullptr, 0, [](LPVOID) -> DWORD {
         Sleep(300);
         g_api->replace_string(g_mod, "AIPlayers.str", L"Super Final", L"Buddy2");
@@ -416,5 +450,9 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
         g_api->log(g_mod, "late edit applied");
         return 0;
     }, nullptr, 0, nullptr);
+    // FH2_TEST_SLOW_START=<ms>: a start that much longer, as on a slow drive: "N mod(s) loaded" (and in "full" the game
+    // with it) comes after the 300 ms thread above has played its sound, to check nothing depends on a fast start.
+    char slow[16] = "";
+    if (GetEnvironmentVariableA("FH2_TEST_SLOW_START", slow, sizeof slow)) Sleep(static_cast<DWORD>(std::atoi(slow)));
     return 0;
 }

@@ -147,24 +147,24 @@ int main(int argc, char** argv) {
     // ---- the powertrain lookup
     {
         make_table(8, 1u << 3);
-        check(powertrain_lookup(&fake_read, kBase, 0) == Powertrain::known, "Id 0 of 8: known");
-        check(powertrain_lookup(&fake_read, kBase, 7) == Powertrain::known, "Id 7 of 8: known");
-        check(powertrain_lookup(&fake_read, kBase, 3) == Powertrain::missing, "a hole (Id 3, a NULL record): missing");
-        check(powertrain_lookup(&fake_read, kBase, 8) == Powertrain::missing,
+        check(powertrain_lookup(&fake_read, kBase + kRvaCarDbCache, 0) == Powertrain::known, "Id 0 of 8: known");
+        check(powertrain_lookup(&fake_read, kBase + kRvaCarDbCache, 7) == Powertrain::known, "Id 7 of 8: known");
+        check(powertrain_lookup(&fake_read, kBase + kRvaCarDbCache, 3) == Powertrain::missing, "a hole (Id 3, a NULL record): missing");
+        check(powertrain_lookup(&fake_read, kBase + kRvaCarDbCache, 8) == Powertrain::missing,
               "Id 8 of 8 (the game would read past the end, jbe): missing");
-        check(powertrain_lookup(&fake_read, kBase, 9) == Powertrain::missing, "Id 9 of 8: missing");
-        check(powertrain_lookup(&fake_read, kBase, 0x7FFFFFFF) == Powertrain::missing, "INT_MAX (a value the game reads for NULL): missing");
-        check(powertrain_lookup(&fake_read, kBase, 0xFFFFFFFF) == Powertrain::missing, "-1: missing");
+        check(powertrain_lookup(&fake_read, kBase + kRvaCarDbCache, 9) == Powertrain::missing, "Id 9 of 8: missing");
+        check(powertrain_lookup(&fake_read, kBase + kRvaCarDbCache, 0x7FFFFFFF) == Powertrain::missing, "INT_MAX (a value the game reads for NULL): missing");
+        check(powertrain_lookup(&fake_read, kBase + kRvaCarDbCache, 0xFFFFFFFF) == Powertrain::missing, "-1: missing");
         poke(kBase + kRvaCarDbCache, 0);
-        check(powertrain_lookup(&fake_read, kBase, 1) == Powertrain::unreadable, "no cache yet: unreadable");
+        check(powertrain_lookup(&fake_read, kBase + kRvaCarDbCache, 1) == Powertrain::unreadable, "no cache yet: unreadable");
         make_table(8);
         poke(kCache + kCacheToPowertrains, 0x60000000ull);
-        check(powertrain_lookup(&fake_read, kBase, 1) == Powertrain::unreadable, "a table that can't be read: unreadable");
+        check(powertrain_lookup(&fake_read, kBase + kRvaCarDbCache, 1) == Powertrain::unreadable, "a table that can't be read: unreadable");
         make_table(8);
         poke(kTable + kTableEnd, kRecords - 8);
-        check(powertrain_lookup(&fake_read, kBase, 1) == Powertrain::unreadable, "an end before the start: unreadable");
+        check(powertrain_lookup(&fake_read, kBase + kRvaCarDbCache, 1) == Powertrain::unreadable, "an end before the start: unreadable");
         make_table(0);
-        check(powertrain_lookup(&fake_read, kBase, 0) == Powertrain::missing, "an empty table: missing");
+        check(powertrain_lookup(&fake_read, kBase + kRvaCarDbCache, 0) == Powertrain::missing, "an empty table: missing");
     }
 
     // ---- the line platform.log gets
