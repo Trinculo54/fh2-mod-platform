@@ -12,7 +12,7 @@
 // system's own winmm.dll is loaded first, so asking for "winmm.dll" by name
 // finds that one and not the stand-in (Extra Options' proxy loads the
 // system's too); the platform still has to find Extra Options and leave
-// mediaoverride to it. "changed-code": as "plain", but
+// mediaoverride to it, and the log is laid out as Extra Options 0.7's. "changed-code": as "plain", but
 // one of the game functions the media overrides use has a changed byte, so
 // they must leave the game's file lookup alone. "crash": a hooked function
 // crashes, and the report has to list the hooks. "spacers": no mods, and
@@ -670,7 +670,7 @@ static void check_eo_packs(const std::wstring& phase, char* game) {
     }
     log = slurp(L"fh2-mods\\platform.log");
     std::printf("---- platform.log\n%s----\n", log.c_str());
-    CHECK(has(log, "FH2 Mod Platform 2.10.0 (API 14)"));
+    CHECK(has(log, "FH2 Mod Platform 2.10.1 (API 14)"));
     CHECK(has(log, "media overrides: Extra Options is here, so mediaoverride is left to it"));
     std::printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
     std::fflush(stdout);
@@ -781,7 +781,7 @@ static void check_spacers(char* game) {
         Sleep(100);
     }
     std::printf("---- platform.log\n%s----\n", log.c_str());
-    CHECK(has(log, "FH2 Mod Platform 2.10.0 (API 14)"));
+    CHECK(has(log, "FH2 Mod Platform 2.10.1 (API 14)"));
     CHECK(has(log, "[Wheel spacers] on: 1 car(s) have wheel spacers as parts under Tires & Rims (Front Track Width, Rear Track "
                    "Width), from car packs"));
     CHECK(has(log, "[Wheel spacers] hooked function game+0x3CDC0") && has(log, "[Wheel spacers] hooked instruction game+0x10567FB") &&
@@ -961,7 +961,12 @@ int wmain(int argc, wchar_t** argv) {
     if (phase == L"plain") check_fh2game(argv[2]);
     if (eo) {
         Sleep(3000);
-        std::ofstream{"FH2_ExtraOptions.log", std::ios::app} << "AZIMUTH: winmm proxy initialized; original TLS helper retained.\r\n";
+        // As Extra Options writes it, over last launch's: from 0.7 with a rule above the status, up to 0.2 with this last line.
+        std::ofstream{"FH2_ExtraOptions.log", std::ios::binary}
+            << (phase == L"eo-hidden" ? "Forza Horizon 2 Extra Options 0.7.1\r\n============================================================\r\n"
+                                        "OK: requested tweaks applied in memory.\r\n\r\n==================== SETTINGS ====================\r\n"
+                                      : "Forza Horizon 2 Extra Options 0.2.0\r\n\r\n"
+                                        "AZIMUTH: winmm proxy initialized; original TLS helper retained.\r\n");
     }
     std::string log;
     for (int i = 0; i < 300; ++i) {
@@ -977,7 +982,7 @@ int wmain(int argc, wchar_t** argv) {
     Sleep(200);
     log = slurp(L"fh2-mods\\platform.log");
     std::printf("---- platform.log\n%s----\n", log.c_str());
-    CHECK(has(log, "FH2 Mod Platform 2.10.0 (API 14)"));
+    CHECK(has(log, "FH2 Mod Platform 2.10.1 (API 14)"));
     if (other_game) {
         Sleep(500); // whatever the platform would still do once the game is up
         log = slurp(L"fh2-mods\\platform.log");

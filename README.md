@@ -6,6 +6,10 @@ It's the `d3dcompiler_47.dll` that sits next to `azimuth.exe`, and from 2.7.4 th
 
 Mods currently built on it are [Achievements](https://github.com/Trinculo54/fh2-achievements), which brings back the game's Xbox achievements offline, [FH2 Universal Radio](https://github.com/Trinculo54/FH2-Universal-Radio), which plays Spotify and more on the in-game radio, [WheresMyBuddy](https://github.com/Trinculo54/WheresMyBuddy), which puts your Xbox friends in the game as Drivatars, and [WreckingBall](https://github.com/Trinculo54/WreckingBall), which makes trees, fences, railings, roadside clutter and telephone poles break when you drive into them. It works alongside [Forza Horizon 2 Extra Options](https://github.com/RokkuDayo/forzahorizon2_extraoptions), which loads through `winmm.dll`.
 
+## What's new in 2.10.1
+
+A fix release for players with Extra Options 0.7. Its log is laid out differently from before, so the platform didn't notice when Extra Options had finished and started 20 seconds late: the MODS tab's tiles and Exit Game had icons but no text, and mods' changes to the game came in late. The platform now reads Extra Options' status wherever it is. Nothing changes for mods, or for installs with an older Extra Options or without it. [Release notes](docs/release-notes-2.10.1.md).
+
 ## What's new in 2.10.0
 
 **Forza Horizon 2 Presents Fast & Furious.** The platform now serves the Fast & Furious standalone too: when Azimuth starts it, the mods in `fh2ff-mods` load instead of `fh2-mods`, with their own logs and crash reports, and everything the platform does in FH2 works there, from the MODS tab (a fourth tab, after PROGRESS) and mods' pages to pop-ups, the HUD and pad layers, mods' text, file and database changes and car packs (in `fh2ff-cars`). For mod makers, API 14 says which game runs and gives Fast & Furious's offsets for FH2's. Nothing changes for FH2. [docs/fast-and-furious.md](docs/fast-and-furious.md) and [docs/release-notes-2.10.0.md](docs/release-notes-2.10.0.md) have the details.

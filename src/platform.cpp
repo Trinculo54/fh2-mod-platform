@@ -1476,8 +1476,8 @@ DWORD WINAPI load_mods(LPVOID) {
     plog(g_game.empty() ? "couldn't find the game's Mount folder; game text, file and database changes are off"
                         : "game folder " + narrow(g_game.wstring()));
     if (game_is_ff() && fs::is_regular_file(g_azimuth / "winmm.dll", ec))
-        plog("Extra Options (winmm.dll) is for Forza Horizon 2 only and doesn't start in Fast & Furious, so the platform "
-             "goes as without it: it mounts mediaoverride itself");
+        plog("Extra Options (winmm.dll) is here. In Fast & Furious the platform goes as without it: it mounts "
+             "mediaoverride itself");
     start_media_overrides();
     l10n_start();
     // What the player has already been shown (tips, the settings' first-run cues), read before any mod starts.
