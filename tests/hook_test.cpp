@@ -12,7 +12,7 @@
 // system's own winmm.dll is loaded first, so asking for "winmm.dll" by name
 // finds that one and not the stand-in (Extra Options' proxy loads the
 // system's too); the platform still has to find Extra Options and leave
-// mediaoverride to it. "changed-code": as "plain", but
+// mediaoverride to it, and the log is laid out as Extra Options 0.7's. "changed-code": as "plain", but
 // one of the game functions the media overrides use has a changed byte, so
 // they must leave the game's file lookup alone. "crash": a hooked function
 // crashes, and the report has to list the hooks. "spacers": no mods, and
@@ -961,7 +961,12 @@ int wmain(int argc, wchar_t** argv) {
     if (phase == L"plain") check_fh2game(argv[2]);
     if (eo) {
         Sleep(3000);
-        std::ofstream{"FH2_ExtraOptions.log", std::ios::app} << "AZIMUTH: winmm proxy initialized; original TLS helper retained.\r\n";
+        // As Extra Options writes it, over last launch's: from 0.7 with a rule above the status, up to 0.2 with this last line.
+        std::ofstream{"FH2_ExtraOptions.log", std::ios::binary}
+            << (phase == L"eo-hidden" ? "Forza Horizon 2 Extra Options 0.7.1\r\n============================================================\r\n"
+                                        "OK: requested tweaks applied in memory.\r\n\r\n==================== SETTINGS ====================\r\n"
+                                      : "Forza Horizon 2 Extra Options 0.2.0\r\n\r\n"
+                                        "AZIMUTH: winmm proxy initialized; original TLS helper retained.\r\n");
     }
     std::string log;
     for (int i = 0; i < 300; ++i) {

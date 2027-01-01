@@ -454,12 +454,13 @@ bool read_new_extra_options_log(const fs::path& dir, std::string* text) {
     return fresh;
 }
 
-// Extra Options patches the game while Azimuth loads its TLS helper, right
-// after mapping it. Once patch_engine_apply is done, it rewrites
-// FH2_ExtraOptions.log (CREATE_ALWAYS) with its status on the second line:
-// "OK: ...", "REFUSED: ..." or "DISABLED: ...", and under Azimuth then adds
-// "AZIMUTH: winmm proxy initialized". Before that, it writes nothing this
-// launch. Returns "" while it's still to come, or what settled it.
+// Extra Options patches the game right after Azimuth has mapped it. Once patch_engine_apply is done, it rewrites
+// FH2_ExtraOptions.log (CREATE_ALWAYS) with its status, "OK: ...", "REFUSED: ..." or "DISABLED: ...", and before that
+// it writes nothing this launch. So a log of this launch says it's done, and the status how it went: its export's
+// (Fh2TweaksStatus) as well as the log's, as the log's layout changes. The status was the log's second line up to
+// 0.6 and has a rule above it from 0.7; read as the second line only, 0.7 never looked done, and every hook waited
+// the 20 seconds below. Releases up to 0.2 also end with "AZIMUTH: winmm proxy initialized".
+// Returns "" while it's still to come, or what settled it.
 std::string extra_options_state() {
     fs::path dir = extra_options_dir();
     if (dir.empty()) {
@@ -469,14 +470,11 @@ std::string extra_options_state() {
         dir = azimuth_dir();
     }
     std::string text;
-    read_new_extra_options_log(dir, &text);
-    if (text.find("\nAZIMUTH: winmm proxy initialized") != std::string::npos)
-        return "Extra Options has applied its patches";
-    const auto nl = text.find('\n');
-    const std::string status = nl == std::string::npos ? std::string{} : text.substr(nl + 1, 10);
-    if (status.rfind("OK:", 0) == 0) return "Extra Options has applied its patches";
-    if (status.rfind("REFUSED:", 0) == 0 || status.rfind("DISABLED:", 0) == 0)
-        return "Extra Options made no patches this time";
+    if (!read_new_extra_options_log(dir, &text)) return "";
+    text = "\n" + extra_options_status() + "\n" + text;
+    const auto says = [&](const char* line) { return text.find(std::string("\n") + line) != std::string::npos; };
+    if (says("OK:") || says("AZIMUTH: winmm proxy initialized")) return "Extra Options has applied its patches";
+    if (says("REFUSED:") || says("DISABLED:")) return "Extra Options made no patches this time";
     return "";
 }
 
@@ -598,7 +596,7 @@ bool g_minhook = false;
 } // namespace
 
 bool extra_options_expected() {
-    if (game_is_ff()) return false;   // FH2's alone (extra_options_module)
+    if (game_is_ff()) return false;   // as without it there (extra_options_module)
     // Worked out once, so every part of the platform goes by the same answer.
     static const bool expected = [] {
         bool unsure = false;
@@ -611,8 +609,8 @@ bool extra_options_expected() {
 bool extra_options_log_is_new() { return read_new_extra_options_log(azimuth_dir(), nullptr); }
 
 void* extra_options_module() {
-    // Extra Options is made for FH2 alone: in Fast & Furious it's loaded (it's Azimuth's winmm.dll) but never starts,
-    // so the platform goes as without it there.
+    // In Fast & Furious the platform goes as without Extra Options. Up to 0.6 it never starts there; from 0.7 it does,
+    // but checks each feature on its own and leaves the platform's file lookup and mounts alone (its fh2ff/media.c).
     if (game_is_ff()) return nullptr;
     // Once found it stays: nothing unloads it.
     static std::atomic<HMODULE> found{nullptr};
